@@ -234,7 +234,7 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Five-minute conversion automation</strong>
-            <p>Rotate through six browser-only image converters every 15 seconds. Chrome opens a fresh tab per run; tabs remain open until the five-minute run ends.</p>
+            <p>Rotate through six browser-only image converters every 10 seconds. Every 20 seconds, open another converter page for a read-only check without uploading a file. Each run opens a fresh tab; tabs remain open until the five-minute run ends.</p>
           </div>
           <div className="manual-run-actions">
             <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked)}>
@@ -247,7 +247,7 @@ function App() {
         </div>
         {manualNotice && <div className="notice" role="alert">{manualNotice}</div>}
         {manualJob && manualJob.state !== "idle" && <div className={`manual-run-status ${manualJob.state}`} role="status">
-          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Cancelling and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Cancelled" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
+          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Cancelling and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} runs succeeded` : manualJob.state === "stopped" ? "Cancelled" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
           {manualJob.logs?.slice(-3).map((line, index) => <code key={`${manualJob.id}-${index}`}>{line}</code>)}
         </div>}
       </section>

@@ -300,7 +300,7 @@ function manualConversionApi() {
         finishedAt: manualConversionJob.finishedAt,
         logs: manualConversionJob.logs,
         locked: Boolean(manualConversionJob.child && manualConversionJob.child.exitCode === null),
-      } : { state: "idle", attemptedRuns: 0, completedRuns: 0, plannedRuns: 20, logs: [], locked: false });
+      } : { state: "idle", attemptedRuns: 0, completedRuns: 0, plannedRuns: 45, logs: [], locked: false });
       return;
     }
 
@@ -318,7 +318,7 @@ function manualConversionApi() {
       state: "running",
       attemptedRuns: 0,
       completedRuns: 0,
-      plannedRuns: 20,
+      plannedRuns: 45,
       startedAt: new Date().toISOString(),
       finishedAt: null,
       logs: [],
@@ -354,7 +354,7 @@ function manualConversionApi() {
           INPUT_FILE: "",
           BROWSER_CHANNEL: "chrome",
           MANUAL_DURATION_MS: "300000",
-          MANUAL_INTERVAL_MS: "15000",
+          MANUAL_INTERVAL_MS: "10000",
         },
       });
       job.child.stdout.on("data", addOutput);

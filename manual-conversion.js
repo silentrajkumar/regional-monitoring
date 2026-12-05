@@ -1,4 +1,4 @@
-// Open a visible Chrome tab and perform one conversion every 15 seconds for five minutes.
+// Open visible tabs for browser-only conversions and read-only converter page checks.
 
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
@@ -37,6 +37,12 @@ const browserImageConverters = [
   { slug: "png-to-webp", input: "png" },
   { slug: "jpg-to-webp", input: "jpg" },
 ];
+const readOnlyConverterPages = [
+  "jpg-to-pdf", "png-to-pdf", "heic-to-jpg", "avif-to-jpg", "png-to-avif", "heic-to-png",
+  "pdf-to-jpg", "pdf-to-png", "pdf-to-excel", "mp3-to-wav", "wav-to-mp3", "mp4-to-mp3",
+  "m4a-to-mp3", "flac-to-mp3", "mp4-to-webm", "mov-to-mp4", "video-to-gif", "webm-to-mp4",
+  "mkv-to-mp4", "docx-to-pdf", "pdf-to-word", "compress-pdf",
+];
 if (productionRun && process.env.INPUT_FILE) {
   console.error("Production automation only uses generated local image samples.");
   process.exit(1);
@@ -53,12 +59,15 @@ const BLOCKED_TRACKERS = [
   "clarity.ms",
 ];
 const DURATION_MS = Number(process.env.MANUAL_DURATION_MS || 5 * 60 * 1000);
-const INTERVAL_MS = Number(process.env.MANUAL_INTERVAL_MS || 15 * 1000);
+const INTERVAL_MS = Number(process.env.MANUAL_INTERVAL_MS || 10 * 1000);
+const PAGE_CHECK_INTERVAL_MS = 20 * 1000;
 if (!Number.isFinite(DURATION_MS) || !Number.isFinite(INTERVAL_MS) || DURATION_MS < 1000 || INTERVAL_MS < 1000) {
   console.error("MANUAL_DURATION_MS and MANUAL_INTERVAL_MS must be positive durations of at least one second.");
   process.exit(1);
 }
 const RUNS = Math.ceil(DURATION_MS / INTERVAL_MS);
+const PAGE_CHECKS = productionRun ? Math.ceil(DURATION_MS / PAGE_CHECK_INTERVAL_MS) : 0;
+const PLANNED_RUNS = RUNS + PAGE_CHECKS;
 
 function isBlockedRequest(value) {
   try {
@@ -179,6 +188,8 @@ async function main() {
     const startTime = Date.now();
     const endTime = startTime + DURATION_MS;
     const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
+    let eventNumber = 0;
+    let pageCheckIndex = 0;
 
     for (let run = 1; run <= RUNS; run += 1) {
       if (stopRequested) break;
@@ -221,13 +232,41 @@ async function main() {
         const screenshotPath = path.join(outputDir, `run-${run}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
         conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "completed", pageStatus, output: outputPath, screenshot: screenshotPath });
-        console.log(`Run ${run}/${RUNS}: completed ${converter.slug} → ${outputPath}`);
+        eventNumber += 1;
+        console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed browser conversion ${converter.slug} → ${outputPath}`);
       } catch (error) {
         if (stopRequested) {
           console.log("Automation stopped by user.");
         } else {
           conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "failed", error: error.message });
-          console.error(`Run ${run}/${RUNS}: failed ${converter.slug} - ${error.message}`);
+          eventNumber += 1;
+          console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed browser conversion ${converter.slug} - ${error.message}`);
+        }
+      }
+
+      if (productionRun && run % 2 === 1 && !stopRequested && browser.isConnected() && Date.now() < endTime) {
+        const endpoint = readOnlyConverterPages[pageCheckIndex % readOnlyConverterPages.length];
+        pageCheckIndex += 1;
+        const checkStartedAt = new Date().toISOString();
+        let checkPage;
+        try {
+          checkPage = await context.newPage();
+          const response = await checkPage.goto(new URL(`/${endpoint}`, baseUrl.origin).href, {
+            waitUntil: "domcontentloaded",
+            timeout: 30000,
+          });
+          const pageStatus = response?.status() ?? null;
+          if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
+          const title = await checkPage.title();
+          conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: endpoint, kind: "read-only-page-check", status: "completed", pageStatus, title });
+          eventNumber += 1;
+          console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed read-only page check ${endpoint} (HTTP ${pageStatus ?? "unknown"})`);
+        } catch (error) {
+          if (!stopRequested) {
+            conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: endpoint, kind: "read-only-page-check", status: "failed", error: error.message });
+            eventNumber += 1;
+            console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed read-only page check ${endpoint} - ${error.message}`);
+          }
         }
       }
 
@@ -235,7 +274,8 @@ async function main() {
         baseUrl: baseUrl.origin,
         conversion: productionRun ? "rotating-browser-image-converters" : conversionSlug,
         durationMinutes: DURATION_MS / 60000,
-        intervalSeconds: INTERVAL_MS / 1000,
+        browserConversionIntervalSeconds: INTERVAL_MS / 1000,
+        readOnlyPageCheckIntervalSeconds: PAGE_CHECK_INTERVAL_MS / 1000,
         conversions,
         consoleErrors,
         updatedAt: new Date().toISOString(),
