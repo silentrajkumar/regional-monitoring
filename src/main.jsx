@@ -42,6 +42,7 @@ function App() {
   const [countryLastRun, setCountryLastRun] = useState("");
   const [manualJob, setManualJob] = useState(null);
   const [manualNotice, setManualNotice] = useState("");
+  const [manualFile, setManualFile] = useState(null);
 
   useEffect(() => localStorage.setItem("waypoint-target", JSON.stringify(target)), [target]);
   useEffect(() => localStorage.setItem("waypoint-agents", JSON.stringify(agents)), [agents]);
@@ -162,8 +163,19 @@ function App() {
 
   const startManualRun = async () => {
     setManualNotice("");
+    if (!manualFile) {
+      setManualNotice("Choose a local file before starting the conversion run.");
+      return;
+    }
     try {
-      const response = await fetch("/api/manual-conversion/start", { method: "POST" });
+      const response = await fetch("/api/manual-conversion/start", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": encodeURIComponent(manualFile.name),
+        },
+        body: manualFile,
+      });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `Automation returned HTTP ${response.status}`);
       setManualJob(data);
@@ -234,10 +246,20 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Five-minute conversion automation</strong>
-            <p>Rotate through six browser-only image converters every 10 seconds. Every 20 seconds, open another converter page for a read-only check without uploading a file. Each run opens a fresh tab; tabs remain open until the five-minute run ends.</p>
+            <p>Choose one local file up to 50 MB to enable the run. Rotate through six browser-only image converters every 10 seconds. Every 20 seconds, upload your selected file to the next server-side converter that accepts its format. Downloads and screenshots are saved in <code>download/automationfiles</code>.</p>
           </div>
           <div className="manual-run-actions">
-            <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked)}>
+            <label className="manual-file-picker">
+              <span>{manualFile ? manualFile.name : "Choose local file (max 50 MB)"}</span>
+              <input
+                type="file"
+                accept=".jpg,.jpeg,.png,.heic,.heif,.avif,.webp,.pdf,.mp3,.wav,.mp4,.m4a,.flac,.mov,.mkv,.docx"
+                onChange={(event) => setManualFile(event.target.files?.[0] || null)}
+                disabled={Boolean(manualJob?.locked)}
+                aria-label="Choose local file for server-side conversions"
+              />
+            </label>
+            <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked) || !manualFile}>
               {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
             </button>
             <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={!manualJob?.locked || manualJob.state === "stopping"}>

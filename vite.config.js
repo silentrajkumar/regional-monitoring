@@ -1,7 +1,12 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { spawn } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { MONITOR_COUNTRIES } from "./src/countries.js";
 
@@ -14,12 +19,57 @@ const CONCURRENCY = 8;
 const GLOBALPING_API = "https://api.globalping.io/v1";
 const PROJECT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 let manualConversionJob = null;
+let manualConversionStarting = false;
+const MAX_MANUAL_FILE_BYTES = 50 * 1024 * 1024;
+const ALLOWED_MANUAL_EXTENSIONS = new Set([
+  ".jpg", ".jpeg", ".png", ".heic", ".heif", ".avif", ".webp", ".pdf", ".mp3", ".wav",
+  ".mp4", ".m4a", ".flac", ".mov", ".mkv", ".docx",
+]);
 
 function jsonResponse(response, status, value) {
   response.statusCode = status;
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("Cache-Control", "no-store");
   response.end(JSON.stringify(value));
+}
+
+async function saveManualInput(request) {
+  let fileName;
+  try {
+    fileName = decodeURIComponent(String(request.headers["x-file-name"] || ""));
+  } catch {
+    request.resume();
+    throw new Error("Choose a valid local file.");
+  }
+  const extension = path.extname(path.basename(fileName)).toLowerCase();
+  if (!ALLOWED_MANUAL_EXTENSIONS.has(extension)) {
+    request.resume();
+    throw new Error("Choose a supported image, PDF, audio, video, or DOCX file.");
+  }
+  const declaredLength = Number(request.headers["content-length"] || 0);
+  if (declaredLength > MAX_MANUAL_FILE_BYTES) {
+    request.resume();
+    throw new Error("The selected file must be 50 MB or smaller.");
+  }
+
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-input-"));
+  const filePath = path.join(directory, `selected${extension}`);
+  let bytes = 0;
+  const limit = new Transform({
+    transform(chunk, encoding, callback) {
+      bytes += chunk.length;
+      if (bytes > MAX_MANUAL_FILE_BYTES) callback(new Error("The selected file must be 50 MB or smaller."));
+      else callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(request, limit, createWriteStream(filePath, { flags: "wx" }));
+    if (bytes === 0) throw new Error("The selected file is empty.");
+    return { directory, filePath };
+  } catch (error) {
+    await fs.rm(directory, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 async function readSitemapUrls() {
@@ -239,7 +289,7 @@ function siteMonitorApi() {
 }
 
 function manualConversionApi() {
-  const handler = (request, response, next) => {
+  const handler = async (request, response, next) => {
     const pathname = new URL(request.url || "/", "http://vite.local").pathname;
     if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop"].includes(pathname)) {
       next();
@@ -308,8 +358,19 @@ function manualConversionApi() {
       jsonResponse(response, 405, { error: "Use POST to start manual conversion automation." });
       return;
     }
-    if (manualConversionJob?.child && manualConversionJob.child.exitCode === null) {
+    if (manualConversionStarting || (manualConversionJob?.child && manualConversionJob.child.exitCode === null)) {
+      request.resume();
       jsonResponse(response, 409, { error: "A five-minute conversion run is already active." });
+      return;
+    }
+
+    manualConversionStarting = true;
+    let uploadedInput;
+    try {
+      uploadedInput = await saveManualInput(request);
+    } catch (error) {
+      manualConversionStarting = false;
+      jsonResponse(response, error.message.includes("50 MB") ? 413 : 400, { error: error.message });
       return;
     }
 
@@ -324,6 +385,7 @@ function manualConversionApi() {
       logs: [],
       pendingOutput: "",
       child: null,
+      inputDirectory: uploadedInput.directory,
     };
     const addOutput = (chunk) => {
       const lines = `${job.pendingOutput}${chunk.toString()}`.split(/\r?\n/);
@@ -351,7 +413,7 @@ function manualConversionApi() {
           ...process.env,
           BASE_URL: "https://opticonverter.com",
           CONVERSION_SLUG: "png-to-jpg",
-          INPUT_FILE: "",
+          INPUT_FILE: uploadedInput.filePath,
           BROWSER_CHANNEL: "chrome",
           MANUAL_DURATION_MS: "300000",
           MANUAL_INTERVAL_MS: "10000",
@@ -368,8 +430,10 @@ function manualConversionApi() {
         if (job.state === "stopping") job.state = "stopped";
         else if (job.state === "running") job.state = code === 0 ? "complete" : "failed";
         job.finishedAt = new Date().toISOString();
+        void fs.rm(job.inputDirectory, { recursive: true, force: true });
       });
       manualConversionJob = job;
+      manualConversionStarting = false;
       jsonResponse(response, 202, {
         id: job.id,
         state: job.state,
@@ -380,6 +444,8 @@ function manualConversionApi() {
         locked: true,
       });
     } catch (error) {
+      manualConversionStarting = false;
+      await fs.rm(uploadedInput.directory, { recursive: true, force: true });
       jsonResponse(response, 500, { error: error.message || "Unable to start Chrome automation." });
     }
   };

@@ -1,4 +1,4 @@
-// Open visible tabs for browser-only conversions and read-only converter page checks.
+// Run local image conversions every 10 seconds and matching server converters every 20 seconds.
 
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
@@ -37,14 +37,40 @@ const browserImageConverters = [
   { slug: "png-to-webp", input: "png" },
   { slug: "jpg-to-webp", input: "jpg" },
 ];
-const readOnlyConverterPages = [
-  "jpg-to-pdf", "png-to-pdf", "heic-to-jpg", "avif-to-jpg", "png-to-avif", "heic-to-png",
-  "pdf-to-jpg", "pdf-to-png", "pdf-to-excel", "mp3-to-wav", "wav-to-mp3", "mp4-to-mp3",
-  "m4a-to-mp3", "flac-to-mp3", "mp4-to-webm", "mov-to-mp4", "video-to-gif", "webm-to-mp4",
-  "mkv-to-mp4", "docx-to-pdf", "pdf-to-word", "compress-pdf",
+const serverConverters = [
+  { slug: "jpg-to-pdf", inputs: ["jpg", "jpeg"] },
+  { slug: "png-to-pdf", inputs: ["png"] },
+  { slug: "heic-to-jpg", inputs: ["heic", "heif"] },
+  { slug: "avif-to-jpg", inputs: ["avif"] },
+  { slug: "png-to-avif", inputs: ["png"] },
+  { slug: "heic-to-png", inputs: ["heic", "heif"] },
+  { slug: "pdf-to-jpg", inputs: ["pdf"] },
+  { slug: "pdf-to-png", inputs: ["pdf"] },
+  { slug: "pdf-to-excel", inputs: ["pdf"] },
+  { slug: "mp3-to-wav", inputs: ["mp3"] },
+  { slug: "wav-to-mp3", inputs: ["wav"] },
+  { slug: "mp4-to-mp3", inputs: ["mp4"] },
+  { slug: "m4a-to-mp3", inputs: ["m4a"] },
+  { slug: "flac-to-mp3", inputs: ["flac"] },
+  { slug: "mp4-to-webm", inputs: ["mp4"] },
+  { slug: "mov-to-mp4", inputs: ["mov"] },
+  { slug: "video-to-gif", inputs: ["mp4", "mov", "webm", "mkv"] },
+  { slug: "webm-to-mp4", inputs: ["webm"] },
+  { slug: "mkv-to-mp4", inputs: ["mkv"] },
+  { slug: "docx-to-pdf", inputs: ["docx"] },
+  { slug: "pdf-to-word", inputs: ["pdf"] },
+  { slug: "compress-pdf", inputs: ["pdf"] },
 ];
-if (productionRun && process.env.INPUT_FILE) {
-  console.error("Production automation only uses generated local image samples.");
+const inputExtension = process.env.INPUT_FILE ? path.extname(process.env.INPUT_FILE).slice(1).toLowerCase() : "";
+const matchingServerConverters = productionRun
+  ? serverConverters.filter(({ inputs }) => inputs.includes(inputExtension))
+  : [];
+if (productionRun && !process.env.INPUT_FILE) {
+  console.error("Choose a local sample file before starting production automation.");
+  process.exit(1);
+}
+if (productionRun && !matchingServerConverters.length) {
+  console.error(`No server converter accepts the selected .${inputExtension || "unknown"} file.`);
   process.exit(1);
 }
 
@@ -60,19 +86,20 @@ const BLOCKED_TRACKERS = [
 ];
 const DURATION_MS = Number(process.env.MANUAL_DURATION_MS || 5 * 60 * 1000);
 const INTERVAL_MS = Number(process.env.MANUAL_INTERVAL_MS || 10 * 1000);
-const PAGE_CHECK_INTERVAL_MS = 20 * 1000;
+const SERVER_INTERVAL_MS = 20 * 1000;
 if (!Number.isFinite(DURATION_MS) || !Number.isFinite(INTERVAL_MS) || DURATION_MS < 1000 || INTERVAL_MS < 1000) {
   console.error("MANUAL_DURATION_MS and MANUAL_INTERVAL_MS must be positive durations of at least one second.");
   process.exit(1);
 }
 const RUNS = Math.ceil(DURATION_MS / INTERVAL_MS);
-const PAGE_CHECKS = productionRun ? Math.ceil(DURATION_MS / PAGE_CHECK_INTERVAL_MS) : 0;
-const PLANNED_RUNS = RUNS + PAGE_CHECKS;
+const SERVER_RUNS = productionRun ? Math.ceil(DURATION_MS / SERVER_INTERVAL_MS) : 0;
+const PLANNED_RUNS = RUNS + SERVER_RUNS;
+let allowConversionApi = false;
 
 function isBlockedRequest(value) {
   try {
     const requestHost = new URL(value).hostname.toLowerCase();
-    if (requestHost === "api.opticonverter.com") return true;
+    if (requestHost === "api.opticonverter.com") return !allowConversionApi || new URL(value).pathname !== "/convert";
     return BLOCKED_TRACKERS.some((domain) => requestHost === domain || requestHost.endsWith(`.${domain}`));
   } catch {
     return false;
@@ -148,26 +175,27 @@ async function main() {
   process.once("SIGTERM", requestStop);
   process.once("SIGINT", requestStop);
   browser = await chromium.launch({ headless: false, channel: browserChannel });
-  const outputDir = path.resolve("conversion-output");
+  const outputDir = path.resolve("download", "automationfiles");
   const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-conversion-"));
-  const inputPath = process.env.INPUT_FILE ? path.resolve(process.env.INPUT_FILE) : path.join(fixtureDir, "sample.png");
+  const samplePngPath = path.join(fixtureDir, "sample.png");
+  const inputPath = process.env.INPUT_FILE ? path.resolve(process.env.INPUT_FILE) : samplePngPath;
   const conversions = [];
   const consoleErrors = [];
   let context;
 
   try {
     await fs.mkdir(outputDir, { recursive: true });
-    if (!process.env.INPUT_FILE) await fs.writeFile(inputPath, makeSamplePng());
+    if (productionRun || !process.env.INPUT_FILE) await fs.writeFile(samplePngPath, makeSamplePng());
     else await fs.access(inputPath);
 
     context = await browser.newContext({ ...devices["Desktop Chrome"], acceptDownloads: true });
     await context.route("**/*", (route) => (
       isBlockedRequest(route.request().url()) ? route.abort() : route.continue()
     ));
-    const fixtures = { png: inputPath };
+    const fixtures = { png: samplePngPath };
     if (productionRun) {
       const fixturePage = await context.newPage();
-      const pngDataUrl = `data:image/png;base64,${(await fs.readFile(inputPath)).toString("base64")}`;
+      const pngDataUrl = `data:image/png;base64,${(await fs.readFile(samplePngPath)).toString("base64")}`;
       for (const [format, mimeType] of [["jpg", "image/jpeg"], ["webp", "image/webp"]]) {
         const base64 = await fixturePage.evaluate(async ({ dataUrl, type }) => {
           const image = new Image();
@@ -189,7 +217,41 @@ async function main() {
     const endTime = startTime + DURATION_MS;
     const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
     let eventNumber = 0;
-    let pageCheckIndex = 0;
+    let serverRunIndex = 0;
+
+    const performConversion = async ({ converter, sourcePath, kind, index }) => {
+      const page = await context.newPage();
+      try {
+        page.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+        page.on("pageerror", (error) => consoleErrors.push(error.message));
+        const response = await page.goto(new URL(`/${converter.slug}`, baseUrl.origin).href, {
+          waitUntil: "domcontentloaded",
+          timeout: 30000,
+        });
+        const pageStatus = response?.status() ?? null;
+        if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
+        await page.locator('input[type="file"][aria-label="Choose a file to convert"]').setInputFiles(sourcePath);
+        if (kind === "server") allowConversionApi = true;
+        await page.getByRole("button", { name: /^(Convert to|Compress)/ }).click();
+        const downloadLink = page.locator("a.download-link");
+        const errorStatus = page.locator(".status-message.status-error");
+        const outcome = await Promise.race([
+          downloadLink.waitFor({ state: "visible", timeout: 30000 }).then(() => "download"),
+          errorStatus.waitFor({ state: "visible", timeout: 30000 }).then(() => "error"),
+        ]);
+        if (outcome === "error") throw new Error(await errorStatus.innerText());
+        const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
+        const outputName = path.basename(download.suggestedFilename()).replace(/[<>:"/\\|?*]/g, "_");
+        if (!outputName || outputName === "." || outputName === "..") throw new Error("Invalid output filename from converter.");
+        const outputPath = path.join(outputDir, `${kind}-${index}-${outputName}`);
+        await download.saveAs(outputPath);
+        const screenshotPath = path.join(outputDir, `${kind}-${index}.png`);
+        await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
+        return { pageStatus, output: outputPath, screenshot: screenshotPath };
+      } finally {
+        allowConversionApi = false;
+      }
+    };
 
     for (let run = 1; run <= RUNS; run += 1) {
       if (stopRequested) break;
@@ -202,36 +264,13 @@ async function main() {
       const converter = productionRun
         ? browserImageConverters[(run - 1) % browserImageConverters.length]
         : { slug: conversionSlug, input: process.env.INPUT_FILE ? null : "png" };
-      const currentInputPath = process.env.INPUT_FILE ? inputPath : fixtures[converter.input];
-      const conversionUrl = new URL(`/${converter.slug}`, baseUrl.origin).href;
-      let page;
+      const currentInputPath = productionRun
+        ? fixtures[converter.input]
+        : process.env.INPUT_FILE ? inputPath : fixtures[converter.input];
       try {
-        // Keep each run in its own visible Chrome tab.
-        page = await context.newPage();
-        page.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
-        page.on("pageerror", (error) => consoleErrors.push(error.message));
-        const response = await page.goto(conversionUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
-        const pageStatus = response?.status() ?? null;
-        if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
-
-        await page.locator('input[type="file"][aria-label="Choose a file to convert"]').setInputFiles(currentInputPath);
-        await page.getByRole("button", { name: /^(Convert to|Compress)/ }).click();
-        const downloadLink = page.locator("a.download-link");
-        const errorStatus = page.locator(".status-message.status-error");
-        const outcome = await Promise.race([
-          downloadLink.waitFor({ state: "visible", timeout: 30000 }).then(() => "download"),
-          errorStatus.waitFor({ state: "visible", timeout: 30000 }).then(() => "error"),
-        ]);
-        if (outcome === "error") throw new Error(await errorStatus.innerText());
-
-        const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
-        const outputName = path.basename(download.suggestedFilename()).replace(/[<>:"/\\|?*]/g, "_");
-        if (!outputName || outputName === "." || outputName === "..") throw new Error("Invalid output filename from converter.");
-        const outputPath = path.join(outputDir, `run-${run}-${outputName}`);
-        await download.saveAs(outputPath);
-        const screenshotPath = path.join(outputDir, `run-${run}.png`);
-        await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
-        conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "completed", pageStatus, output: outputPath, screenshot: screenshotPath });
+        const result = await performConversion({ converter, sourcePath: currentInputPath, kind: "browser", index: run });
+        const outputPath = result.output;
+        conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "completed", ...result });
         eventNumber += 1;
         console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed browser conversion ${converter.slug} → ${outputPath}`);
       } catch (error) {
@@ -245,37 +284,29 @@ async function main() {
       }
 
       if (productionRun && run % 2 === 1 && !stopRequested && browser.isConnected() && Date.now() < endTime) {
-        const endpoint = readOnlyConverterPages[pageCheckIndex % readOnlyConverterPages.length];
-        pageCheckIndex += 1;
+        const converter = matchingServerConverters[serverRunIndex % matchingServerConverters.length];
+        serverRunIndex += 1;
         const checkStartedAt = new Date().toISOString();
-        let checkPage;
         try {
-          checkPage = await context.newPage();
-          const response = await checkPage.goto(new URL(`/${endpoint}`, baseUrl.origin).href, {
-            waitUntil: "domcontentloaded",
-            timeout: 30000,
-          });
-          const pageStatus = response?.status() ?? null;
-          if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
-          const title = await checkPage.title();
-          conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: endpoint, kind: "read-only-page-check", status: "completed", pageStatus, title });
+          const result = await performConversion({ converter, sourcePath: inputPath, kind: "server", index: serverRunIndex });
+          conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: converter.slug, kind: "server-conversion", status: "completed", ...result });
           eventNumber += 1;
-          console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed read-only page check ${endpoint} (HTTP ${pageStatus ?? "unknown"})`);
+          console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed server conversion ${converter.slug}`);
         } catch (error) {
           if (!stopRequested) {
-            conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: endpoint, kind: "read-only-page-check", status: "failed", error: error.message });
+            conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: converter.slug, kind: "server-conversion", status: "failed", error: error.message });
             eventNumber += 1;
-            console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed read-only page check ${endpoint} - ${error.message}`);
+            console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed server conversion ${converter.slug} - ${error.message}`);
           }
         }
       }
 
       await fs.writeFile("manual-conversion-report.json", JSON.stringify({
         baseUrl: baseUrl.origin,
-        conversion: productionRun ? "rotating-browser-image-converters" : conversionSlug,
+        conversion: productionRun ? "rotating-browser-and-matching-server-converters" : conversionSlug,
         durationMinutes: DURATION_MS / 60000,
         browserConversionIntervalSeconds: INTERVAL_MS / 1000,
-        readOnlyPageCheckIntervalSeconds: PAGE_CHECK_INTERVAL_MS / 1000,
+        serverConversionIntervalSeconds: SERVER_INTERVAL_MS / 1000,
         conversions,
         consoleErrors,
         updatedAt: new Date().toISOString(),
