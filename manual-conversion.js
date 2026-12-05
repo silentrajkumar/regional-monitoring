@@ -5,6 +5,12 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
+import { loadEnv } from "vite";
+
+const fileEnv = loadEnv(process.env.NODE_ENV || "development", process.cwd(), "");
+const configuredOutputDir = process.env.CONVERSION_OUTPUT_DIR
+  || fileEnv.CONVERSION_OUTPUT_DIR
+  || "C:\\Users\\rajku\\Documents\\conversion_files";
 
 const BASE_URL = process.env.BASE_URL;
 if (!BASE_URL) {
@@ -175,7 +181,7 @@ async function main() {
   process.once("SIGTERM", requestStop);
   process.once("SIGINT", requestStop);
   browser = await chromium.launch({ headless: false, channel: browserChannel });
-  const outputDir = path.resolve("C:\\Users\\rajku\\Documents\\conversion_files");
+  const outputDir = path.resolve(configuredOutputDir);
   const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-conversion-"));
   const samplePngPath = path.join(fixtureDir, "sample.png");
   const inputPath = process.env.INPUT_FILE ? path.resolve(process.env.INPUT_FILE) : samplePngPath;

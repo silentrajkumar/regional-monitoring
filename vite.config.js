@@ -1,7 +1,7 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { spawn } from "node:child_process";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +18,10 @@ const MAX_URLS = 500;
 const CONCURRENCY = 8;
 const GLOBALPING_API = "https://api.globalping.io/v1";
 const PROJECT_ROOT = path.dirname(fileURLToPath(import.meta.url));
+const fileEnv = loadEnv("development", PROJECT_ROOT, "");
+const CONVERSION_OUTPUT_DIR = path.resolve(
+  process.env.CONVERSION_OUTPUT_DIR || fileEnv.CONVERSION_OUTPUT_DIR || "C:/Users/rajku/Documents/conversion_files",
+);
 let manualConversionJob = null;
 let manualConversionStarting = false;
 const MAX_MANUAL_FILE_BYTES = 50 * 1024 * 1024;
@@ -291,8 +295,57 @@ function siteMonitorApi() {
 function manualConversionApi() {
   const handler = async (request, response, next) => {
     const pathname = new URL(request.url || "/", "http://vite.local").pathname;
-    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop"].includes(pathname)) {
+    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop", "/api/manual-conversion/files", "/api/manual-conversion/download"].includes(pathname)) {
       next();
+      return;
+    }
+
+    if (pathname.endsWith("/files")) {
+      if (request.method !== "GET") {
+        jsonResponse(response, 405, { error: "Use GET to list saved conversion files." });
+        return;
+      }
+      try {
+        const entries = await fs.readdir(CONVERSION_OUTPUT_DIR, { withFileTypes: true }).catch((error) => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        });
+        const files = await Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+          const filePath = path.join(CONVERSION_OUTPUT_DIR, entry.name);
+          const details = await fs.stat(filePath);
+          return { name: entry.name, size: details.size, modifiedAt: details.mtime.toISOString() };
+        }));
+        files.sort((a, b) => b.modifiedAt.localeCompare(a.modifiedAt));
+        jsonResponse(response, 200, { directory: CONVERSION_OUTPUT_DIR, files: files.slice(0, 200) });
+      } catch (error) {
+        jsonResponse(response, 500, { error: error.message || "Unable to list conversion downloads." });
+      }
+      return;
+    }
+
+    if (pathname.endsWith("/download")) {
+      if (request.method !== "GET") {
+        jsonResponse(response, 405, { error: "Use GET to download a saved conversion file." });
+        return;
+      }
+      const fileName = new URL(request.url || "/", "http://vite.local").searchParams.get("name") || "";
+      const filePath = path.resolve(CONVERSION_OUTPUT_DIR, fileName);
+      if (!fileName || path.basename(fileName) !== fileName || path.dirname(filePath) !== CONVERSION_OUTPUT_DIR) {
+        jsonResponse(response, 400, { error: "Invalid conversion download name." });
+        return;
+      }
+      try {
+        const details = await fs.stat(filePath);
+        if (!details.isFile()) throw new Error("Download is not a file.");
+        response.statusCode = 200;
+        response.setHeader("Content-Type", "application/octet-stream");
+        response.setHeader("Content-Length", details.size);
+        response.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+        response.setHeader("Cache-Control", "no-store");
+        createReadStream(filePath).pipe(response);
+      } catch {
+        jsonResponse(response, 404, { error: "Conversion download was not found." });
+      }
       return;
     }
 

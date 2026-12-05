@@ -43,6 +43,8 @@ function App() {
   const [manualJob, setManualJob] = useState(null);
   const [manualNotice, setManualNotice] = useState("");
   const [manualFile, setManualFile] = useState(null);
+  const [manualFiles, setManualFiles] = useState([]);
+  const [outputDirectory, setOutputDirectory] = useState("");
   const manualFileInputRef = useRef(null);
   const startAfterFilePickRef = useRef(false);
 
@@ -50,7 +52,6 @@ function App() {
   useEffect(() => localStorage.setItem("waypoint-agents", JSON.stringify(agents)), [agents]);
 
   useEffect(() => {
-    if (!manualJob?.locked) return undefined;
     let active = true;
     const pollStatus = async () => {
       try {
@@ -60,8 +61,19 @@ function App() {
       } catch {
         // Keep the last received state if the local runner restarts.
       }
+      try {
+        const response = await fetch("/api/manual-conversion/files");
+        const data = await response.json().catch(() => ({}));
+        if (active && response.ok) {
+          setManualFiles(data.files || []);
+          setOutputDirectory(data.directory || "");
+        }
+      } catch {
+        // Downloads can still be reached from the configured output folder.
+      }
     };
     pollStatus();
+    if (!manualJob?.locked) return () => { active = false; };
     const interval = setInterval(pollStatus, 2000);
     return () => {
       active = false;
@@ -249,7 +261,7 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Five-minute conversion automation</strong>
-            <p>Click Start and choose one local file up to 50 MB if you have not already selected it. Browser-only image conversions use generated samples every 10 seconds; every 20 seconds, the selected file goes to the next matching server-side converter. Each tab closes after its conversion, and downloads go to <code>C:\Users\rajku\Documents\conversion_files</code>.</p>
+            <p>Click Start and choose one local file up to 50 MB if you have not already selected it. Browser-only image conversions use generated samples every 10 seconds; every 20 seconds, the selected file goes to the next matching server-side converter. Each tab closes after its conversion, and downloads go to <code>{outputDirectory || "C:\\Users\\rajku\\Documents\\conversion_files"}</code>.</p>
           </div>
           <div className="manual-run-actions">
             <label className="manual-file-picker">
@@ -282,6 +294,20 @@ function App() {
         {manualJob && manualJob.state !== "idle" && <div className={`manual-run-status ${manualJob.state}`} role="status">
           <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Cancelling and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} runs succeeded` : manualJob.state === "stopped" ? "Cancelled" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
           {manualJob.logs?.slice(-3).map((line, index) => <code key={`${manualJob.id}-${index}`}>{line}</code>)}
+        </div>}
+        {manualFiles.length > 0 && <div className="manual-downloads">
+          <div className="manual-downloads-heading">
+            <div><strong>Saved files</strong><code>{outputDirectory}</code></div>
+            <span>{manualFiles.length} available</span>
+          </div>
+          <ul>
+            {manualFiles.slice(0, 10).map((file) => <li key={file.name}>
+              <span title={file.name}>{file.name}</span>
+              <small>{file.size >= 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`}</small>
+              <a href={`/api/manual-conversion/download?name=${encodeURIComponent(file.name)}`}>Download</a>
+            </li>)}
+          </ul>
+          {manualFiles.length > 10 && <p>Showing the 10 most recently saved files.</p>}
         </div>}
       </section>
 
