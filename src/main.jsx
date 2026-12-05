@@ -249,7 +249,7 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Five-minute conversion automation</strong>
-            <p>Click Start and choose one local file up to 50 MB if you have not already selected it. Browser-only image conversions use generated samples every 10 seconds; every 20 seconds, the selected file goes to the next matching server-side converter. Each tab closes after its conversion, and downloads go to <code>download/automationfiles</code>.</p>
+            <p>Click Start and choose one local file up to 50 MB if you have not already selected it. Browser-only image conversions use generated samples every 10 seconds; every 20 seconds, the selected file goes to the next matching server-side converter. Each tab closes after its conversion, and downloads go to <code>C:\Users\rajku\Documents\conversion_files</code>.</p>
           </div>
           <div className="manual-run-actions">
             <label className="manual-file-picker">
