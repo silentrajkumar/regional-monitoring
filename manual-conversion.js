@@ -116,7 +116,16 @@ function wait(ms) {
 
 async function main() {
   const browserChannel = process.env.BROWSER_CHANNEL || "chrome";
-  const browser = await chromium.launch({ headless: false, channel: browserChannel });
+  let browser;
+  let stopRequested = false;
+  const requestStop = () => {
+    stopRequested = true;
+    if (browser?.isConnected()) browser.close().catch(() => {});
+  };
+  process.on("message", (message) => message?.type === "stop" && requestStop());
+  process.once("SIGTERM", requestStop);
+  process.once("SIGINT", requestStop);
+  browser = await chromium.launch({ headless: false, channel: browserChannel });
   const outputDir = path.resolve("conversion-output");
   const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-conversion-"));
   const inputPath = process.env.INPUT_FILE ? path.resolve(process.env.INPUT_FILE) : path.join(fixtureDir, "sample.png");
@@ -139,6 +148,7 @@ async function main() {
     const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
 
     for (let run = 1; run <= RUNS; run += 1) {
+      if (stopRequested) break;
       const scheduledAt = startTime + (run - 1) * INTERVAL_MS;
       const delay = scheduledAt - Date.now();
       if (delay > 0) await Promise.race([wait(delay), browserDisconnected]);
@@ -175,25 +185,30 @@ async function main() {
         conversions.push({ run, startedAt: runStartedAt, status: "completed", pageStatus, output: outputPath, screenshot: screenshotPath });
         console.log(`Run ${run}/${RUNS}: completed ${conversionSlug} → ${outputPath}`);
       } catch (error) {
-        conversions.push({ run, startedAt: runStartedAt, status: "failed", error: error.message });
-        console.error(`Run ${run}/${RUNS}: failed - ${error.message}`);
+        if (stopRequested) {
+          console.log("Automation stopped by user.");
+        } else {
+          conversions.push({ run, startedAt: runStartedAt, status: "failed", error: error.message });
+          console.error(`Run ${run}/${RUNS}: failed - ${error.message}`);
+        }
       }
 
       await fs.writeFile("manual-conversion-report.json", JSON.stringify({
         baseUrl: baseUrl.origin,
         conversion: conversionSlug,
-        durationMinutes: 5,
-        intervalSeconds: 60,
+        durationMinutes: DURATION_MS / 60000,
+        intervalSeconds: INTERVAL_MS / 1000,
         conversions,
         consoleErrors,
         updatedAt: new Date().toISOString(),
       }, null, 2));
+      if (stopRequested) break;
     }
 
     const remaining = endTime - Date.now();
-    if (remaining > 0 && browser.isConnected()) await Promise.race([wait(remaining), browserDisconnected]);
+    if (!stopRequested && remaining > 0 && browser.isConnected()) await Promise.race([wait(remaining), browserDisconnected]);
     console.log(browser.isConnected()
-      ? `${Math.round(DURATION_MS / 60000)}-minute conversion window ended.`
+      ? stopRequested ? "Automation stopped by user." : `${Math.round(DURATION_MS / 60000)}-minute conversion window ended.`
       : "Chrome was closed; stopping the conversion run.");
   } finally {
     if (browser.isConnected()) await browser.close();

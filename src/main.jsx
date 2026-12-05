@@ -172,6 +172,18 @@ function App() {
     }
   };
 
+  const stopManualRun = async () => {
+    setManualNotice("");
+    try {
+      const response = await fetch("/api/manual-conversion/stop", { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Stop request returned HTTP ${response.status}`);
+      setManualJob(data);
+    } catch (error) {
+      setManualNotice(error.message || "Unable to stop the conversion run.");
+    }
+  };
+
   const lastRun = results.find((result) => result.checkedAt)?.checkedAt;
   const onlineCount = results.filter((result) => result.state === "up").length;
 
@@ -224,13 +236,18 @@ function App() {
             <strong>Five-minute conversion automation</strong>
             <p>Start a browser-only PNG-to-JPG conversion every 15 seconds. Chrome opens a fresh tab per run; tabs remain open until the five-minute run ends.</p>
           </div>
-          <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked)}>
-            {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
-          </button>
+          <div className="manual-run-actions">
+            <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked)}>
+              {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
+            </button>
+            {manualJob?.locked && <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={manualJob.state === "stopping"}>
+              {manualJob.state === "stopping" ? "Stopping…" : "Stop"}
+            </button>}
+          </div>
         </div>
         {manualNotice && <div className="notice" role="alert">{manualNotice}</div>}
         {manualJob && manualJob.state !== "idle" && <div className={`manual-run-status ${manualJob.state}`} role="status">
-          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Stopped because Chrome was closed" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
+          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Stopping and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Stopped" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
           {manualJob.logs?.slice(-3).map((line, index) => <code key={`${manualJob.id}-${index}`}>{line}</code>)}
         </div>}
       </section>

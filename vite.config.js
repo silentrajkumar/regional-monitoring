@@ -241,8 +241,37 @@ function siteMonitorApi() {
 function manualConversionApi() {
   const handler = (request, response, next) => {
     const pathname = new URL(request.url || "/", "http://vite.local").pathname;
-    if (!["/api/manual-conversion/start", "/api/manual-conversion/status"].includes(pathname)) {
+    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop"].includes(pathname)) {
       next();
+      return;
+    }
+
+    if (pathname.endsWith("/stop")) {
+      if (request.method !== "POST") {
+        jsonResponse(response, 405, { error: "Use POST to stop the conversion run." });
+        return;
+      }
+      const child = manualConversionJob?.child;
+      if (!child || child.exitCode !== null || !child.connected) {
+        jsonResponse(response, 409, { error: "There is no active conversion run to stop." });
+        return;
+      }
+      manualConversionJob.state = "stopping";
+      child.send({ type: "stop" }, (error) => {
+        if (error) {
+          manualConversionJob.state = "failed";
+          manualConversionJob.logs.push(`Unable to stop automation: ${error.message}`);
+        }
+      });
+      jsonResponse(response, 202, {
+        id: manualConversionJob.id,
+        state: manualConversionJob.state,
+        attemptedRuns: manualConversionJob.attemptedRuns,
+        completedRuns: manualConversionJob.completedRuns,
+        plannedRuns: manualConversionJob.plannedRuns,
+        startedAt: manualConversionJob.startedAt,
+        locked: true,
+      });
       return;
     }
 
@@ -299,7 +328,7 @@ function manualConversionApi() {
           if (runOutput[3] === "completed") job.completedRuns += 1;
         }
         if (line.includes("conversion window ended")) job.state = "complete";
-        if (line.includes("Chrome was closed")) job.state = "stopped";
+        if (line.includes("Chrome was closed") || line.includes("Automation stopped by user")) job.state = "stopped";
       }
     };
 
@@ -307,7 +336,7 @@ function manualConversionApi() {
       job.child = spawn(process.execPath, [path.join(PROJECT_ROOT, "manual-conversion.js")], {
         cwd: PROJECT_ROOT,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: {
           ...process.env,
           BASE_URL: "https://opticonverter.com",
@@ -326,7 +355,8 @@ function manualConversionApi() {
         job.finishedAt = new Date().toISOString();
       });
       job.child.on("close", (code) => {
-        if (job.state === "running") job.state = code === 0 ? "complete" : "failed";
+        if (job.state === "stopping") job.state = "stopped";
+        else if (job.state === "running") job.state = code === 0 ? "complete" : "failed";
         job.finishedAt = new Date().toISOString();
       });
       manualConversionJob = job;
