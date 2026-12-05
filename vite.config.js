@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { MONITOR_COUNTRIES } from "./src/countries.js";
 
 const SITE_ORIGIN = "https://opticonverter.com";
 const SITEMAP_URL = `${SITE_ORIGIN}/sitemap.xml`;
@@ -7,6 +8,7 @@ const EXTRA_READ_ONLY_ENDPOINTS = ["/health", "/formats"];
 const REQUEST_TIMEOUT_MS = 10000;
 const MAX_URLS = 500;
 const CONCURRENCY = 8;
+const GLOBALPING_API = "https://api.globalping.io/v1";
 
 function jsonResponse(response, status, value) {
   response.statusCode = status;
@@ -104,6 +106,92 @@ async function runPool(items, worker, limit) {
   return results;
 }
 
+async function globalpingRequest(url, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "User-Agent": "RegionalMonitor/1.0 (read-only OptiConverter country checks)",
+        ...options.headers,
+      },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error?.message || data.message || `Globalping returned HTTP ${response.status}`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function runCountryMonitor() {
+  const measurement = await globalpingRequest(`${GLOBALPING_API}/measurements`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "http",
+      target: "opticonverter.com",
+      inProgressUpdates: true,
+      timeout: 15,
+      locations: MONITOR_COUNTRIES.map(({ code }) => ({ country: code, limit: 1 })),
+      measurementOptions: {
+        protocol: "HTTPS",
+        request: { method: "HEAD", path: "/" },
+      },
+    }),
+  });
+
+  if (!measurement.id) throw new Error("Globalping did not return a measurement ID.");
+  const deadline = Date.now() + 75000;
+  let result;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    result = await globalpingRequest(`${GLOBALPING_API}/measurements/${encodeURIComponent(measurement.id)}`);
+    if (result.status !== "in-progress") break;
+  }
+  if (!result || result.status === "in-progress") throw new Error("Country checks are still running. Please try again shortly.");
+
+  const resultsByCountry = new Map();
+  for (const item of result.results || []) {
+    const code = item.probe?.country;
+    if (!code) continue;
+    const probeResult = item.result || {};
+    const statusCode = probeResult.statusCode;
+    resultsByCountry.set(code, {
+      code,
+      city: item.probe?.city || "",
+      statusCode: typeof statusCode === "number" ? statusCode : null,
+      latencyMs: typeof probeResult.timings?.total === "number" ? Math.round(probeResult.timings.total) : null,
+      ok: probeResult.status === "finished" && typeof statusCode === "number" && statusCode >= 200 && statusCode < 400,
+      error: probeResult.status === "finished" ? "" : probeResult.rawOutput || probeResult.status || "Probe failed",
+    });
+  }
+
+  const results = MONITOR_COUNTRIES.map((country) => resultsByCountry.get(country.code) || {
+    code: country.code,
+    city: "",
+    statusCode: null,
+    latencyMs: null,
+    ok: false,
+    unavailable: true,
+    error: "No probe available in this country",
+  });
+  return {
+    site: "https://opticonverter.com/",
+    checkedAt: result.updatedAt || new Date().toISOString(),
+    measurementId: measurement.id,
+    probesCount: result.probesCount || resultsByCountry.size,
+    total: MONITOR_COUNTRIES.length,
+    results,
+  };
+}
+
 function siteMonitorApi() {
   const addMonitorRoute = (server) => {
     server.middlewares.use("/api/site-monitor/run", async (request, response) => {
@@ -122,6 +210,18 @@ function siteMonitorApi() {
         });
       } catch (error) {
         jsonResponse(response, 502, { error: error.message || "Unable to read the site sitemap." });
+      }
+    });
+    server.middlewares.use("/api/country-monitor/run", async (request, response) => {
+      if (request.method !== "POST") {
+        jsonResponse(response, 405, { error: "Use POST to start a country check." });
+        return;
+      }
+      try {
+        jsonResponse(response, 200, await runCountryMonitor());
+      } catch (error) {
+        const status = error.name === "AbortError" ? 504 : 502;
+        jsonResponse(response, status, { error: error.message || "Unable to run country checks." });
       }
     });
   };

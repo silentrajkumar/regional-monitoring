@@ -10,7 +10,9 @@ From this directory, run `npm install` and then `npm run dev`. The app is availa
 
 While running `npm run dev` or `npm run preview`, use **Run all endpoint checks** to check every same-host URL listed by `https://opticonverter.com/sitemap.xml`, plus the read-only `/health` and `/formats` API endpoints. Page checks use `HEAD`; API checks use `GET`. Requests are limited to eight concurrent checks, follow only redirects that remain on `opticonverter.com`, and do not submit forms or create site data. A run starts only when you click the button.
 
-The sitemap monitor is served by the local Vite server middleware, so it is available in development and local preview. A static production host needs a server-side endpoint for `/api/site-monitor/run` to provide this feature.
+The sitemap and country monitors are served by the local Vite server middleware, so they are available in development and local preview. A static production host needs server-side endpoints for `/api/site-monitor/run` and `/api/country-monitor/run` to provide these features.
+
+The country monitor uses Globalping HTTP HEAD probes to check the OptiConverter homepage from 50 selected countries. It runs only on click and reports countries without an available probe. Globalping's unauthenticated API allows up to 50 probes per measurement and 250 free tests per hour; repeated runs are subject to its rate limits.
 
 ## Configure probe agents
 

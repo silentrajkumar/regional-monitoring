@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { MONITOR_COUNTRIES } from "./countries.js";
 import "./style.css";
 
 const DEFAULT_AGENTS = [];
 const TIMEOUT_MS = 15000;
+const COUNTRY_NAMES = new Map(MONITOR_COUNTRIES.map(({ code, name }) => [code, name]));
 
 function readStored(key, fallback) {
   try {
@@ -34,6 +36,10 @@ function App() {
   const [siteRunning, setSiteRunning] = useState(false);
   const [siteNotice, setSiteNotice] = useState("");
   const [siteLastRun, setSiteLastRun] = useState("");
+  const [countryResults, setCountryResults] = useState([]);
+  const [countryRunning, setCountryRunning] = useState(false);
+  const [countryNotice, setCountryNotice] = useState("");
+  const [countryLastRun, setCountryLastRun] = useState("");
 
   useEffect(() => localStorage.setItem("waypoint-target", JSON.stringify(target)), [target]);
   useEffect(() => localStorage.setItem("waypoint-agents", JSON.stringify(agents)), [agents]);
@@ -116,6 +122,22 @@ function App() {
     }
   };
 
+  const runCountryMonitor = async () => {
+    setCountryRunning(true);
+    setCountryNotice("");
+    try {
+      const response = await fetch("/api/country-monitor/run", { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Country monitor returned HTTP ${response.status}`);
+      setCountryResults(data.results || []);
+      setCountryLastRun(data.checkedAt || new Date().toISOString());
+    } catch (error) {
+      setCountryNotice(error.message || "Unable to run the country monitor.");
+    } finally {
+      setCountryRunning(false);
+    }
+  };
+
   const lastRun = results.find((result) => result.checkedAt)?.checkedAt;
   const onlineCount = results.filter((result) => result.state === "up").length;
 
@@ -165,8 +187,44 @@ function App() {
         </>}
       </section>
 
+      <section className="panel country-monitor" aria-labelledby="country-monitor-title">
+        <div className="panel-heading">
+          <div><span className="step">02</span><h2 id="country-monitor-title">Country availability</h2></div>
+          <span className="subtle">50 countries · read-only HEAD</span>
+        </div>
+        <div className="site-monitor-controls">
+          <div>
+            <strong>https://opticonverter.com/</strong>
+            <p>Runs one homepage check from an available Globalping probe in each selected country. Countries without an online probe are shown as unavailable. This is an on-demand check; it does not write to the website.</p>
+          </div>
+          <button className="run-button" type="button" onClick={runCountryMonitor} disabled={countryRunning}>
+            {countryRunning ? <><span className="spinner" /> Checking countries</> : <>Check 50 countries <span>→</span></>}
+          </button>
+        </div>
+        {countryNotice && <div className="notice" role="alert">{countryNotice}</div>}
+        {countryResults.length > 0 && <>
+          <div className="site-monitor-summary" role="status">
+            <span><strong>{countryResults.filter((item) => item.ok).length}</strong> healthy</span>
+            <span><strong>{countryResults.filter((item) => !item.ok && !item.unavailable).length}</strong> need attention</span>
+            <span><strong>{countryResults.filter((item) => item.unavailable).length}</strong> no probe</span>
+            <span>{countryResults.length} countries</span>
+            {countryLastRun && <span>Last run {new Date(countryLastRun).toLocaleString()}</span>}
+          </div>
+          <div className="site-results country-results" aria-label="Country availability check results">
+            {countryResults.map((item) => <div className="country-result" key={item.code}>
+              <span className={`status-dot ${item.ok ? "up" : item.unavailable ? "idle" : "down"}`} />
+              <strong>{COUNTRY_NAMES.get(item.code) || item.code}</strong>
+              <span className="country-city">{item.city || (item.unavailable ? "No online probe" : "Probe check failed")}</span>
+              <span className={item.ok ? "site-status-ok" : item.unavailable ? "country-status-idle" : "site-status-error"}>{item.statusCode ? `HTTP ${item.statusCode}` : item.unavailable ? "Unavailable" : item.error || "Failed"}</span>
+              <span className="site-latency">{item.latencyMs == null ? "—" : `${item.latencyMs} ms`}</span>
+            </div>)}
+          </div>
+          <p className="country-provider">Measurements run through <a href="https://globalping.io/" target="_blank" rel="noreferrer">Globalping</a> probes.</p>
+        </>}
+      </section>
+
       <section className="panel run-panel" aria-labelledby="check-title">
-        <div className="panel-heading"><div><span className="step">02</span><h2 id="check-title">Choose a target</h2></div><span className="subtle">One request per configured region</span></div>
+        <div className="panel-heading"><div><span className="step">03</span><h2 id="check-title">Choose a target</h2></div><span className="subtle">One request per configured region</span></div>
         <form onSubmit={runChecks} className="target-form">
           <label htmlFor="target-url">Application URL</label>
           <div className="target-row"><div className="url-input"><span>↗</span><input id="target-url" type="url" placeholder="https://your-app.com/health" value={target} onChange={(event) => setTarget(event.target.value)} required /></div><button className="run-button" disabled={running}>{running ? <><span className="spinner" /> Checking</> : <>Run regional check <span>→</span></>}</button></div>
@@ -176,7 +234,7 @@ function App() {
       </section>
 
       <section className="region-section">
-        <div className="section-head"><div><span className="step">03</span><h2>Probe regions</h2></div><span className="count-pill">{agents.length} / 8 configured</span></div>
+        <div className="section-head"><div><span className="step">04</span><h2>Probe regions</h2></div><span className="count-pill">{agents.length} / 8 configured</span></div>
         {agents.length ? <div className="region-list">{agents.map((agent) => {
           const result = results.find((entry) => entry.id === agent.id);
           return <article className="region-card" key={agent.id}>
@@ -190,7 +248,7 @@ function App() {
       </section>
 
       <section className="panel add-panel">
-        <div className="panel-heading"><div><span className="step">04</span><h2>Add a probe agent</h2></div><span className="subtle">Maximum 8 agents</span></div>
+        <div className="panel-heading"><div><span className="step">05</span><h2>Add a probe agent</h2></div><span className="subtle">Maximum 8 agents</span></div>
         <form className="agent-form" onSubmit={addAgent}>
           <label>Region name<input placeholder="e.g. Frankfurt, DE" value={draft.region} onChange={(event) => setDraft({ ...draft, region: event.target.value })} maxLength={48} required /></label>
           <label>Agent base URL<input placeholder="https://probe.example.com" type="url" value={draft.endpoint} onChange={(event) => setDraft({ ...draft, endpoint: event.target.value })} required /></label>
