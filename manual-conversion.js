@@ -1,4 +1,4 @@
-// Run matching server-side conversions from a local input folder every 20 seconds.
+// Run local browser conversions every 10 seconds and matching server conversions every 20 seconds.
 
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
@@ -52,6 +52,14 @@ const serverConverters = [
   { slug: "pdf-to-word", inputs: ["pdf"] },
   { slug: "compress-pdf", inputs: ["pdf"] },
 ];
+const browserImageConverters = [
+  { slug: "png-to-jpg", inputs: ["png"] },
+  { slug: "jpg-to-png", inputs: ["jpg", "jpeg"] },
+  { slug: "webp-to-png", inputs: ["webp"] },
+  { slug: "webp-to-jpg", inputs: ["webp"] },
+  { slug: "png-to-webp", inputs: ["png"] },
+  { slug: "jpg-to-webp", inputs: ["jpg", "jpeg"] },
+];
 
 const BLOCKED_TRACKERS = [
   "google-analytics.com",
@@ -63,14 +71,8 @@ const BLOCKED_TRACKERS = [
   "hotjar.com",
   "clarity.ms",
 ];
-const DURATION_MS = Number(process.env.MANUAL_DURATION_MS || 5 * 60 * 1000);
+const BROWSER_INTERVAL_MS = 10 * 1000;
 const SERVER_INTERVAL_MS = 20 * 1000;
-if (!Number.isFinite(DURATION_MS) || DURATION_MS < 1000) {
-  console.error("MANUAL_DURATION_MS must be a positive duration of at least one second.");
-  process.exit(1);
-}
-const RUNS = Math.ceil(DURATION_MS / SERVER_INTERVAL_MS);
-const PLANNED_RUNS = RUNS;
 let allowConversionApi = false;
 
 function isBlockedRequest(value) {
@@ -102,7 +104,7 @@ async function collectInputFiles(directory) {
     for (const entry of entries) {
       const entryPath = path.join(currentDirectory, entry.name);
       if (entry.isDirectory()) pending.push(entryPath);
-      else if (entry.isFile()) files.push(entryPath);
+      else if (entry.isFile() && !/^run-\d+(?:-|\.png$)/i.test(entry.name)) files.push(entryPath);
     }
   }
   return files.sort((a, b) => a.localeCompare(b));
@@ -112,6 +114,15 @@ function makeConversionTasks(files) {
   return files.flatMap((filePath) => {
     const extension = path.extname(filePath).slice(1).toLowerCase();
     return serverConverters
+      .filter(({ inputs }) => inputs.includes(extension))
+      .map((converter) => ({ converter, sourcePath: filePath }));
+  });
+}
+
+function makeBrowserTasks(files) {
+  return files.flatMap((filePath) => {
+    const extension = path.extname(filePath).slice(1).toLowerCase();
+    return browserImageConverters
       .filter(({ inputs }) => inputs.includes(extension))
       .map((converter) => ({ converter, sourcePath: filePath }));
   });
@@ -156,10 +167,11 @@ async function main() {
     // Keep the visible Chrome window alive while each completed conversion tab is closed.
     await context.newPage();
     const startTime = Date.now();
-    const endTime = startTime + DURATION_MS;
     const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
     let eventNumber = 0;
-    let taskCursor = 0;
+    let browserTaskCursor = 0;
+    let serverTaskCursor = 0;
+    let tick = 0;
 
     const performConversion = async ({ converter, sourcePath, kind, index }) => {
       const page = await context.newPage();
@@ -173,7 +185,7 @@ async function main() {
         const pageStatus = response?.status() ?? null;
         if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
         await page.locator('input[type="file"][aria-label="Choose a file to convert"]').setInputFiles(sourcePath);
-        allowConversionApi = true;
+        allowConversionApi = kind === "server";
         await page.getByRole("button", { name: /^(Convert to|Compress)/ }).click();
         const downloadLink = page.locator("a.download-link");
         const errorStatus = page.locator(".status-message.status-error");
@@ -185,9 +197,9 @@ async function main() {
         const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
         const outputName = path.basename(download.suggestedFilename()).replace(/[<>:"/\\|?*]/g, "_");
         if (!outputName || outputName === "." || outputName === "..") throw new Error("Invalid output filename from converter.");
-        const outputPath = path.join(outputDir, `run-${index}-${outputName}`);
+        const outputPath = path.join(outputDir, `${kind}-${index}-${outputName}`);
         await download.saveAs(outputPath);
-        const screenshotPath = path.join(outputDir, `run-${index}.png`);
+        const screenshotPath = path.join(outputDir, `${kind}-${index}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
         return { pageStatus, output: outputPath, screenshot: screenshotPath };
       } finally {
@@ -196,59 +208,76 @@ async function main() {
       }
     };
 
-    for (let run = 1; run <= RUNS; run += 1) {
-      if (stopRequested) break;
-      const scheduledAt = startTime + (run - 1) * SERVER_INTERVAL_MS;
+    while (!stopRequested && browser.isConnected()) {
+      tick += 1;
+      const scheduledAt = startTime + (tick - 1) * BROWSER_INTERVAL_MS;
       const delay = scheduledAt - Date.now();
       if (delay > 0) await Promise.race([wait(delay), browserDisconnected]);
-      if (Date.now() >= endTime || !browser.isConnected()) break;
+      if (stopRequested || !browser.isConnected()) break;
 
       const runStartedAt = new Date().toISOString();
       const currentFiles = process.env.INPUT_FILE
         ? [path.resolve(process.env.INPUT_FILE)]
         : await collectInputFiles(configuredInputDir);
-      const tasks = makeConversionTasks(currentFiles);
-      if (!tasks.length) {
-        eventNumber += 1;
-        conversions.push({ run, startedAt: runStartedAt, status: "failed", error: "No supported input files found." });
-        console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed - no supported files in ${configuredInputDir}`);
-      } else {
-        const task = tasks[taskCursor % tasks.length];
-        taskCursor += 1;
+      const browserTasks = makeBrowserTasks(currentFiles);
+      const serverTasks = makeConversionTasks(currentFiles);
+
+      if (browserTasks.length) {
+        const task = browserTasks[browserTaskCursor % browserTasks.length];
+        browserTaskCursor += 1;
         const { converter, sourcePath } = task;
         try {
-          const result = await performConversion({ converter, sourcePath, kind: "server", index: run });
-          conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), status: "completed", ...result });
+          const result = await performConversion({ converter, sourcePath, kind: "browser", index: tick });
+          conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", status: "completed", ...result });
           eventNumber += 1;
-          console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed ${converter.slug} using ${path.basename(sourcePath)}`);
+          console.log(`Run ${eventNumber}: completed browser conversion ${converter.slug} using ${path.basename(sourcePath)}`);
         } catch (error) {
-          if (stopRequested) {
-            console.log("Automation stopped by user.");
-          } else {
-            conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), status: "failed", error: error.message });
+          if (!stopRequested) {
+            conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", status: "failed", error: error.message });
             eventNumber += 1;
-            console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed ${converter.slug} using ${path.basename(sourcePath)} - ${error.message}`);
+            console.error(`Run ${eventNumber}: failed browser conversion ${converter.slug} using ${path.basename(sourcePath)} - ${error.message}`);
           }
         }
       }
 
+      if (tick % 2 === 1 && serverTasks.length && !stopRequested && browser.isConnected()) {
+        const task = serverTasks[serverTaskCursor % serverTasks.length];
+        serverTaskCursor += 1;
+        const { converter, sourcePath } = task;
+        try {
+          const result = await performConversion({ converter, sourcePath, kind: "server", index: tick });
+          conversions.push({ run: eventNumber + 1, startedAt: new Date().toISOString(), conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "server", status: "completed", ...result });
+          eventNumber += 1;
+          console.log(`Run ${eventNumber}: completed server conversion ${converter.slug} using ${path.basename(sourcePath)}`);
+        } catch (error) {
+          if (!stopRequested) {
+            conversions.push({ run: eventNumber + 1, startedAt: new Date().toISOString(), conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "server", status: "failed", error: error.message });
+            eventNumber += 1;
+            console.error(`Run ${eventNumber}: failed server conversion ${converter.slug} using ${path.basename(sourcePath)} - ${error.message}`);
+          }
+        }
+      }
+
+      if (!browserTasks.length && !serverTasks.length) {
+        eventNumber += 1;
+        conversions.push({ run: eventNumber, startedAt: runStartedAt, status: "skipped", error: "No supported input files currently found." });
+        console.warn(`No supported input files found in ${configuredInputDir}; waiting for the next interval.`);
+      }
+
       await fs.writeFile("manual-conversion-report.json", JSON.stringify({
         baseUrl: baseUrl.origin,
-        conversion: "rotating-server-converters-from-input-folder",
-        durationMinutes: DURATION_MS / 60000,
+        conversion: "continuous-browser-and-server-converters-from-input-folder",
+        browserConversionIntervalSeconds: BROWSER_INTERVAL_MS / 1000,
         serverConversionIntervalSeconds: SERVER_INTERVAL_MS / 1000,
         inputDirectory: configuredInputDir,
         conversions,
         consoleErrors,
         updatedAt: new Date().toISOString(),
       }, null, 2));
-      if (stopRequested) break;
     }
 
-    const remaining = endTime - Date.now();
-    if (!stopRequested && remaining > 0 && browser.isConnected()) await Promise.race([wait(remaining), browserDisconnected]);
     console.log(browser.isConnected()
-      ? stopRequested ? "Automation stopped by user." : `${Math.round(DURATION_MS / 60000)}-minute conversion window ended.`
+      ? "Automation stopped by user."
       : "Chrome was closed; stopping the conversion run.");
   } finally {
     await closeBrowser();

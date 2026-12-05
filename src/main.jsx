@@ -256,13 +256,13 @@ function App() {
         </>}
         <div className="manual-run-control">
           <div>
-            <strong>Five-minute conversion automation</strong>
-            <p>Runs server-side converters only. Every 20 seconds, it chooses the next compatible file from <code>{inputDirectory || "C:\\Users\\rajku\\Documents\\conversion_input"}</code>, uploads it to OptiConverter, saves the result under <code>{outputDirectory || "C:\\Users\\rajku\\Documents\\conversion_files"}</code>, then closes that tab.</p>
+            <strong>Continuous conversion automation</strong>
+            <p>Browser-only image conversions run every 10 seconds; server-side conversions run every 20 seconds. It dynamically selects matching files from <code>{inputDirectory || "C:\\Users\\rajku\\Documents\\conversion_input"}</code>. Server-side jobs upload the selected file to OptiConverter; browser-only jobs stay local. Each tab closes after its download is saved to <code>{outputDirectory || "C:\\Users\\rajku\\Documents\\conversion_files"}</code>. The run continues until you cancel it.</p>
             <small className="manual-input-summary">{inputFiles.length} supported input file{inputFiles.length === 1 ? "" : "s"} found{inputFiles.length > 0 ? `: ${inputFiles.slice(0, 5).join(", ")}` : ". Add supported files to the input folder before starting."}</small>
           </div>
           <div className="manual-run-actions">
             <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked) || inputFiles.length === 0}>
-              {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
+              {manualJob?.locked ? "Conversion run active" : "Start conversions"}
             </button>
             <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={!manualJob?.locked || manualJob.state === "stopping"}>
               {manualJob?.state === "stopping" ? "Cancelling…" : "Cancel run"}
@@ -271,7 +271,7 @@ function App() {
         </div>
         {manualNotice && <div className="notice" role="alert">{manualNotice}</div>}
         {manualJob && manualJob.state !== "idle" && <div className={`manual-run-status ${manualJob.state}`} role="status">
-          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Cancelling and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} runs succeeded` : manualJob.state === "stopped" ? "Cancelled" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
+          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns} conversions · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Cancelling and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Cancelled" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
           {manualJob.logs?.slice(-3).map((line, index) => <code key={`${manualJob.id}-${index}`}>{line}</code>)}
         </div>}
         {manualFiles.length > 0 && <div className="manual-downloads">

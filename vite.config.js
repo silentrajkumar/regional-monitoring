@@ -51,7 +51,9 @@ async function collectConversionInputFiles(directory) {
     for (const entry of entries) {
       const entryPath = path.join(currentDirectory, entry.name);
       if (entry.isDirectory()) pending.push(entryPath);
-      else if (entry.isFile() && SUPPORTED_INPUT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) files.push(entryPath);
+      else if (entry.isFile()
+        && !/^run-\d+(?:-|\.png$)/i.test(entry.name)
+        && SUPPORTED_INPUT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) files.push(entryPath);
     }
   }
   return files.sort((a, b) => a.localeCompare(b));
@@ -402,7 +404,7 @@ function manualConversionApi() {
         finishedAt: manualConversionJob.finishedAt,
         logs: manualConversionJob.logs,
         locked: Boolean(manualConversionJob.child && manualConversionJob.child.exitCode === null),
-      } : { state: "idle", attemptedRuns: 0, completedRuns: 0, plannedRuns: 15, logs: [], locked: false });
+      } : { state: "idle", attemptedRuns: 0, completedRuns: 0, plannedRuns: null, logs: [], locked: false });
       return;
     }
 
@@ -435,7 +437,7 @@ function manualConversionApi() {
       state: "running",
       attemptedRuns: 0,
       completedRuns: 0,
-      plannedRuns: 15,
+      plannedRuns: null,
       startedAt: new Date().toISOString(),
       finishedAt: null,
       logs: [],
@@ -449,12 +451,11 @@ function manualConversionApi() {
         if (!line) continue;
         job.logs.push(line);
         if (job.logs.length > 30) job.logs.shift();
-        const runOutput = line.match(/Run (\d+)\/(\d+): (completed|failed)/);
+        const runOutput = line.match(/Run (\d+): (completed|failed)/);
         if (runOutput) {
           job.attemptedRuns = Number(runOutput[1]);
           if (runOutput[3] === "completed") job.completedRuns += 1;
         }
-        if (line.includes("conversion window ended")) job.state = "complete";
         if (line.includes("Chrome was closed") || line.includes("Automation stopped by user")) job.state = "stopped";
       }
     };
@@ -470,7 +471,6 @@ function manualConversionApi() {
           CONVERSION_INPUT_DIR,
           INPUT_FILE: "",
           BROWSER_CHANNEL: "chrome",
-          MANUAL_DURATION_MS: "300000",
         },
       });
       job.child.stdout.on("data", addOutput);
