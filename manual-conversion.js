@@ -2,8 +2,14 @@
 
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { loadEnv } from "vite";
+import { REGION_PROFILES } from "./region-profiles.js";
+
+const execFileAsync = promisify(execFile);
 
 const fileEnv = loadEnv(process.env.NODE_ENV || "development", process.cwd(), "");
 const configuredOutputDir = process.env.CONVERSION_OUTPUT_DIR
@@ -110,6 +116,23 @@ async function collectInputFiles(directory) {
   return files.sort((a, b) => a.localeCompare(b));
 }
 
+async function extractBrowserImagesFromArchives(files, extractionDirectory) {
+  const archives = files.filter((filePath) => path.extname(filePath).toLowerCase() === ".zip");
+  const extracted = [];
+  for (const [index, archivePath] of archives.entries()) {
+    const destination = path.join(extractionDirectory, String(index));
+    await fs.mkdir(destination, { recursive: true });
+    const script = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; $root = [IO.Path]::GetFullPath($env:REGION_IMAGE_DEST) + [IO.Path]::DirectorySeparatorChar; $zip = [IO.Compression.ZipFile]::OpenRead($env:REGION_IMAGE_ARCHIVE); try { foreach ($entry in $zip.Entries) { if ([IO.Path]::GetExtension($entry.FullName).ToLowerInvariant() -notin @('.jpg','.jpeg','.png','.webp')) { continue }; $target = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $entry.FullName)); if (-not $target.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }; [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null; $stream = $entry.Open(); try { $output = [IO.File]::Create($target); try { $stream.CopyTo($output) } finally { $output.Dispose() } } finally { $stream.Dispose() } } } finally { $zip.Dispose() }`;
+    await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      windowsHide: true,
+      env: { ...process.env, REGION_IMAGE_ARCHIVE: archivePath, REGION_IMAGE_DEST: destination },
+      maxBuffer: 1024 * 1024,
+    });
+    extracted.push(...await collectInputFiles(destination));
+  }
+  return extracted;
+}
+
 function makeConversionTasks(files) {
   return files.flatMap((filePath) => {
     const extension = path.extname(filePath).slice(1).toLowerCase();
@@ -155,6 +178,7 @@ async function main() {
   const conversions = [];
   const consoleErrors = [];
   let context;
+  const temporaryImagesDir = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-images-"));
 
   try {
     browser = await chromium.launch({ headless: false, channel: browserChannel });
@@ -171,10 +195,32 @@ async function main() {
     let eventNumber = 0;
     let browserTaskCursor = 0;
     let serverTaskCursor = 0;
+    let regionCursor = 0;
     let tick = 0;
 
+    const refreshInputFiles = async () => {
+      const files = process.env.INPUT_FILE
+        ? [path.resolve(process.env.INPUT_FILE)]
+        : await collectInputFiles(configuredInputDir);
+      return [...files, ...await extractBrowserImagesFromArchives(files, temporaryImagesDir)];
+    };
+
     const performConversion = async ({ converter, sourcePath, kind, index }) => {
-      const page = await context.newPage();
+      const profile = REGION_PROFILES[regionCursor % REGION_PROFILES.length];
+      regionCursor += 1;
+      const taskContext = await browser.newContext({
+        ...devices["Desktop Chrome"],
+        acceptDownloads: true,
+        locale: profile.locale,
+        timezoneId: profile.timezoneId,
+        geolocation: profile.geolocation,
+        permissions: ["geolocation"],
+        extraHTTPHeaders: { "Accept-Language": profile.locale },
+      });
+      await taskContext.route("**/*", (route) => (
+        isBlockedRequest(route.request().url()) ? route.abort() : route.continue()
+      ));
+      const page = await taskContext.newPage();
       try {
         page.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
         page.on("pageerror", (error) => consoleErrors.push(error.message));
@@ -188,7 +234,7 @@ async function main() {
         allowConversionApi = kind === "server";
         await page.getByRole("button", { name: /^(Convert to|Compress)/ }).click();
         const downloadLink = page.locator("a.download-link");
-        const errorStatus = page.locator(".status-message.status-error");
+        const errorStatus = page.getByRole("status").filter({ hasText: /\S/ }).first();
         const outcome = await Promise.race([
           downloadLink.waitFor({ state: "visible", timeout: 30000 }).then(() => "download"),
           errorStatus.waitFor({ state: "visible", timeout: 30000 }).then(() => "error"),
@@ -201,10 +247,11 @@ async function main() {
         await download.saveAs(outputPath);
         const screenshotPath = path.join(outputDir, `${kind}-${index}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
-        return { pageStatus, output: outputPath, screenshot: screenshotPath };
+        return { pageStatus, output: outputPath, screenshot: screenshotPath, region: profile.name };
       } finally {
         allowConversionApi = false;
         await page.close().catch(() => {});
+        await taskContext.close().catch(() => {});
       }
     };
 
@@ -216,9 +263,7 @@ async function main() {
       if (stopRequested || !browser.isConnected()) break;
 
       const runStartedAt = new Date().toISOString();
-      const currentFiles = process.env.INPUT_FILE
-        ? [path.resolve(process.env.INPUT_FILE)]
-        : await collectInputFiles(configuredInputDir);
+      const currentFiles = await refreshInputFiles();
       const browserTasks = makeBrowserTasks(currentFiles);
       const serverTasks = makeConversionTasks(currentFiles);
 
@@ -228,12 +273,12 @@ async function main() {
         const { converter, sourcePath } = task;
         try {
           const result = await performConversion({ converter, sourcePath, kind: "browser", index: tick });
-          conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", status: "completed", ...result });
+          conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", region: profile.name, status: "completed", ...result });
           eventNumber += 1;
-          console.log(`Run ${eventNumber}: completed browser conversion ${converter.slug} using ${path.basename(sourcePath)}`);
+          console.log(`Run ${eventNumber}: completed browser conversion ${converter.slug} using ${path.basename(sourcePath)} [${result.region}]`);
         } catch (error) {
           if (!stopRequested) {
-            conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", status: "failed", error: error.message });
+          conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", region: profile.name, status: "failed", error: error.message });
             eventNumber += 1;
             console.error(`Run ${eventNumber}: failed browser conversion ${converter.slug} using ${path.basename(sourcePath)} - ${error.message}`);
           }
@@ -246,9 +291,9 @@ async function main() {
         const { converter, sourcePath } = task;
         try {
           const result = await performConversion({ converter, sourcePath, kind: "server", index: tick });
-          conversions.push({ run: eventNumber + 1, startedAt: new Date().toISOString(), conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "server", status: "completed", ...result });
+          conversions.push({ run: eventNumber + 1, startedAt: new Date().toISOString(), conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "server", region: REGION_PROFILES[regionCursor % REGION_PROFILES.length].name, status: "completed", ...result });
           eventNumber += 1;
-          console.log(`Run ${eventNumber}: completed server conversion ${converter.slug} using ${path.basename(sourcePath)}`);
+          console.log(`Run ${eventNumber}: completed server conversion ${converter.slug} using ${path.basename(sourcePath)} [${result.region}]`);
         } catch (error) {
           if (!stopRequested) {
             conversions.push({ run: eventNumber + 1, startedAt: new Date().toISOString(), conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "server", status: "failed", error: error.message });
@@ -281,6 +326,7 @@ async function main() {
       : "Chrome was closed; stopping the conversion run.");
   } finally {
     await closeBrowser();
+    await fs.rm(temporaryImagesDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 

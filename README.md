@@ -31,7 +31,9 @@ Set `CONVERSION_INPUT_DIR` and `CONVERSION_OUTPUT_DIR` in `.env`. The defaults a
 
 The runner scans the input folder and its subfolders at each interval, then chooses a file and a server-side converter that supports its extension.
 
-The **Start conversions** button runs continuously until **Cancel run** is clicked. Browser-only image conversions run every 10 seconds; server-side conversions run every 20 seconds. The runner dynamically selects files from the input folder and compatible converters. Browser-only processing stays on the device; server-side conversions upload the selected file to OptiConverter. Each tab closes after its output is saved. Results appear in the dashboard with direct **Download** links. The original files remain in the input folder.
+The **Start conversions** button runs continuously until **Cancel run** is clicked. Browser-only image conversions run every 10 seconds; server-side conversions run every 20 seconds. The runner dynamically selects files from the input folder and compatible converters. Converter tabs cycle through six browser locale, timezone, and geolocation profiles; these settings simulate regional browser behavior but do not change the machine's network location. Browser-only processing stays on the device; server-side conversions upload the selected file to OptiConverter. Each tab closes after its output is saved. Results appear in the dashboard with direct **Download** links. The original files remain in the input folder.
+
+The **Web start conversion** button opens Chrome, searches Google for `https://opticonverter.com/`, visits the result, and closes the tab. It rotates through the same regional browser profiles. This action only visits the homepage; it does not submit a conversion.
 
 To run the script directly, set `BASE_URL=https://opticonverter.com` and run `npm run convert:manual`. The local dashboard sets this automatically when you click Start.
 

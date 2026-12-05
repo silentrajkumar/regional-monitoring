@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MONITOR_COUNTRIES } from "./src/countries.js";
+import { REGION_PROFILES } from "./region-profiles.js";
 
 const SITE_ORIGIN = "https://opticonverter.com";
 const SITEMAP_URL = `${SITE_ORIGIN}/sitemap.xml`;
@@ -24,6 +25,8 @@ const CONVERSION_INPUT_DIR = path.resolve(
 );
 let manualConversionJob = null;
 let manualConversionStarting = false;
+let manualWebVisitJob = null;
+let manualWebVisitProfileCursor = 0;
 const SUPPORTED_INPUT_EXTENSIONS = new Set([
   ".jpg", ".jpeg", ".png", ".heic", ".heif", ".avif", ".webp", ".pdf", ".mp3", ".wav",
   ".mp4", ".m4a", ".flac", ".mov", ".mkv", ".docx",
@@ -278,8 +281,73 @@ function siteMonitorApi() {
 function manualConversionApi() {
   const handler = async (request, response, next) => {
     const pathname = new URL(request.url || "/", "http://vite.local").pathname;
-    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop", "/api/manual-conversion/files", "/api/manual-conversion/download", "/api/manual-conversion/input-files"].includes(pathname)) {
+    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop", "/api/manual-conversion/files", "/api/manual-conversion/download", "/api/manual-conversion/input-files", "/api/manual-conversion/web-start", "/api/manual-conversion/web-status"].includes(pathname)) {
       next();
+      return;
+    }
+
+    if (pathname.endsWith("/web-status")) {
+      if (request.method !== "GET") {
+        jsonResponse(response, 405, { error: "Use GET to read the website visit status." });
+        return;
+      }
+      jsonResponse(response, 200, manualWebVisitJob ? {
+        id: manualWebVisitJob.id,
+        state: manualWebVisitJob.state,
+        region: manualWebVisitJob.region,
+        logs: manualWebVisitJob.logs,
+        locked: Boolean(manualWebVisitJob.child && manualWebVisitJob.child.exitCode === null),
+      } : { state: "idle", locked: false, logs: [] });
+      return;
+    }
+
+    if (pathname.endsWith("/web-start")) {
+      if (request.method !== "POST") {
+        jsonResponse(response, 405, { error: "Use POST to open the website visit." });
+        return;
+      }
+      if (manualWebVisitJob?.child && manualWebVisitJob.child.exitCode === null) {
+        jsonResponse(response, 409, { error: "A Google-to-OptiConverter visit is already in progress." });
+        return;
+      }
+      const profileIndex = manualWebVisitProfileCursor++ % REGION_PROFILES.length;
+      const job = {
+        id: `${Date.now()}`,
+        state: "opening",
+        region: REGION_PROFILES[profileIndex].name,
+        logs: [],
+        child: null,
+      };
+      try {
+        job.child = spawn(process.execPath, [path.join(PROJECT_ROOT, "manual-web-visit.js")], {
+          cwd: PROJECT_ROOT,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+          env: { ...process.env, WEB_VISIT_PROFILE_INDEX: String(profileIndex), BROWSER_CHANNEL: "chrome" },
+        });
+        const appendOutput = (chunk) => {
+          const lines = chunk.toString().split(/\r?\n/).filter(Boolean);
+          job.logs.push(...lines);
+          job.logs = job.logs.slice(-5);
+          if (lines.some((line) => line.startsWith("Visited https://opticonverter.com/"))) job.state = "completed";
+        };
+        job.child.stdout.on("data", appendOutput);
+        job.child.stderr.on("data", appendOutput);
+        job.child.on("error", (error) => {
+          job.state = "failed";
+          job.logs.push(error.message);
+        });
+        job.child.on("close", (code) => {
+          if (job.state !== "failed") job.state = code === 0 ? "completed" : "failed";
+        });
+        manualWebVisitJob = job;
+        jsonResponse(response, 202, { id: job.id, state: job.state, region: job.region, locked: true });
+      } catch (error) {
+        job.state = "failed";
+        job.logs.push(error.message);
+        manualWebVisitJob = job;
+        jsonResponse(response, 500, { error: error.message || "Unable to open Chrome for the website visit." });
+      }
       return;
     }
 
@@ -413,7 +481,7 @@ function manualConversionApi() {
       return;
     }
     if (manualConversionStarting || (manualConversionJob?.child && manualConversionJob.child.exitCode === null)) {
-      jsonResponse(response, 409, { error: "A five-minute conversion run is already active." });
+      jsonResponse(response, 409, { error: "A continuous conversion run is already active." });
       return;
     }
 
@@ -454,7 +522,7 @@ function manualConversionApi() {
         const runOutput = line.match(/Run (\d+): (completed|failed)/);
         if (runOutput) {
           job.attemptedRuns = Number(runOutput[1]);
-          if (runOutput[3] === "completed") job.completedRuns += 1;
+          if (runOutput[2] === "completed") job.completedRuns += 1;
         }
         if (line.includes("Chrome was closed") || line.includes("Automation stopped by user")) job.state = "stopped";
       }

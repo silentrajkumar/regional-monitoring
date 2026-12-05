@@ -41,6 +41,7 @@ function App() {
   const [countryNotice, setCountryNotice] = useState("");
   const [countryLastRun, setCountryLastRun] = useState("");
   const [manualJob, setManualJob] = useState(null);
+  const [webVisitJob, setWebVisitJob] = useState(null);
   const [manualNotice, setManualNotice] = useState("");
   const [manualFiles, setManualFiles] = useState([]);
   const [outputDirectory, setOutputDirectory] = useState("");
@@ -59,6 +60,13 @@ function App() {
         if (active && response.ok) setManualJob(data);
       } catch {
         // Keep the last received state if the local runner restarts.
+      }
+      try {
+        const response = await fetch("/api/manual-conversion/web-status");
+        const data = await response.json().catch(() => ({}));
+        if (active && response.ok) setWebVisitJob(data);
+      } catch {
+        // Keep the last received website visit state.
       }
       try {
         const response = await fetch("/api/manual-conversion/files");
@@ -207,6 +215,18 @@ function App() {
     }
   };
 
+  const startWebVisit = async () => {
+    setManualNotice("");
+    try {
+      const response = await fetch("/api/manual-conversion/web-start", { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Website visit returned HTTP ${response.status}`);
+      setWebVisitJob(data);
+    } catch (error) {
+      setManualNotice(error.message || "Unable to open Chrome for the Google-to-OptiConverter visit.");
+    }
+  };
+
   const lastRun = results.find((result) => result.checkedAt)?.checkedAt;
   const onlineCount = results.filter((result) => result.state === "up").length;
 
@@ -257,12 +277,15 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Continuous conversion automation</strong>
-            <p>Browser-only image conversions run every 10 seconds; server-side conversions run every 20 seconds. It dynamically selects matching files from <code>{inputDirectory || "C:\\Users\\rajku\\Documents\\conversion_input"}</code>. Server-side jobs upload the selected file to OptiConverter; browser-only jobs stay local. Each tab closes after its download is saved to <code>{outputDirectory || "C:\\Users\\rajku\\Documents\\conversion_files"}</code>. The run continues until you cancel it.</p>
+            <p>Browser-only image conversions run every 10 seconds; server-side conversions run every 20 seconds. Each converter tab cycles through regional browser locale, timezone, and geolocation profiles; this does not change your network location. It selects matching files from <code>{inputDirectory || "C:\\Users\\rajku\\Documents\\conversion_input"}</code>, including images inside ZIP files. Server-side jobs upload the selected file to OptiConverter; browser-only jobs stay local. Each tab closes after its download is saved to <code>{outputDirectory || "C:\\Users\\rajku\\Documents\\conversion_files"}</code>. The run continues until you cancel it.</p>
             <small className="manual-input-summary">{inputFiles.length} supported input file{inputFiles.length === 1 ? "" : "s"} found{inputFiles.length > 0 ? `: ${inputFiles.slice(0, 5).join(", ")}` : ". Add supported files to the input folder before starting."}</small>
           </div>
           <div className="manual-run-actions">
             <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked) || inputFiles.length === 0}>
               {manualJob?.locked ? "Conversion run active" : "Start conversions"}
+            </button>
+            <button className="manual-web-button" type="button" onClick={startWebVisit} disabled={Boolean(webVisitJob?.locked)}>
+              {webVisitJob?.locked ? "Opening website…" : "Web start conversion"}
             </button>
             <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={!manualJob?.locked || manualJob.state === "stopping"}>
               {manualJob?.state === "stopping" ? "Cancelling…" : "Cancel run"}
@@ -270,6 +293,10 @@ function App() {
           </div>
         </div>
         {manualNotice && <div className="notice" role="alert">{manualNotice}</div>}
+        {webVisitJob && webVisitJob.state !== "idle" && <div className={`manual-run-status ${webVisitJob.state === "failed" ? "failed" : ""}`} role="status">
+          <span>{webVisitJob.state === "opening" ? `Opening Google and visiting OptiConverter · ${webVisitJob.region}` : webVisitJob.state === "completed" ? `Visited OptiConverter and closed the tab · ${webVisitJob.region}` : `Website visit failed · ${webVisitJob.region}`}</span>
+          {webVisitJob.logs?.slice(-2).map((line, index) => <code key={`${webVisitJob.id}-${index}`}>{line}</code>)}
+        </div>}
         {manualJob && manualJob.state !== "idle" && <div className={`manual-run-status ${manualJob.state}`} role="status">
           <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns} conversions · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Cancelling and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Cancelled" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
           {manualJob.logs?.slice(-3).map((line, index) => <code key={`${manualJob.id}-${index}`}>{line}</code>)}
