@@ -1,5 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { MONITOR_COUNTRIES } from "./src/countries.js";
 
 const SITE_ORIGIN = "https://opticonverter.com";
@@ -9,6 +12,8 @@ const REQUEST_TIMEOUT_MS = 10000;
 const MAX_URLS = 500;
 const CONCURRENCY = 8;
 const GLOBALPING_API = "https://api.globalping.io/v1";
+const PROJECT_ROOT = path.dirname(fileURLToPath(import.meta.url));
+let manualConversionJob = null;
 
 function jsonResponse(response, status, value) {
   response.statusCode = status;
@@ -233,4 +238,121 @@ function siteMonitorApi() {
   };
 }
 
-export default defineConfig({ plugins: [react(), siteMonitorApi()] });
+function manualConversionApi() {
+  const handler = (request, response, next) => {
+    const pathname = new URL(request.url || "/", "http://vite.local").pathname;
+    if (!["/api/manual-conversion/start", "/api/manual-conversion/status"].includes(pathname)) {
+      next();
+      return;
+    }
+
+    if (pathname.endsWith("/status")) {
+      if (request.method !== "GET") {
+        jsonResponse(response, 405, { error: "Use GET to read the conversion run status." });
+        return;
+      }
+      jsonResponse(response, 200, manualConversionJob ? {
+        id: manualConversionJob.id,
+        state: manualConversionJob.state,
+        attemptedRuns: manualConversionJob.attemptedRuns,
+        completedRuns: manualConversionJob.completedRuns,
+        plannedRuns: manualConversionJob.plannedRuns,
+        startedAt: manualConversionJob.startedAt,
+        finishedAt: manualConversionJob.finishedAt,
+        logs: manualConversionJob.logs,
+        locked: Boolean(manualConversionJob.child && manualConversionJob.child.exitCode === null),
+      } : { state: "idle", attemptedRuns: 0, completedRuns: 0, plannedRuns: 20, logs: [], locked: false });
+      return;
+    }
+
+    if (request.method !== "POST") {
+      jsonResponse(response, 405, { error: "Use POST to start manual conversion automation." });
+      return;
+    }
+    if (manualConversionJob?.child && manualConversionJob.child.exitCode === null) {
+      jsonResponse(response, 409, { error: "A five-minute conversion run is already active." });
+      return;
+    }
+
+    const job = {
+      id: `${Date.now()}`,
+      state: "running",
+      attemptedRuns: 0,
+      completedRuns: 0,
+      plannedRuns: 20,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      logs: [],
+      pendingOutput: "",
+      child: null,
+    };
+    const addOutput = (chunk) => {
+      const lines = `${job.pendingOutput}${chunk.toString()}`.split(/\r?\n/);
+      job.pendingOutput = lines.pop() || "";
+      for (const line of lines) {
+        if (!line) continue;
+        job.logs.push(line);
+        if (job.logs.length > 30) job.logs.shift();
+        const runOutput = line.match(/Run (\d+)\/(\d+): (completed|failed)/);
+        if (runOutput) {
+          job.attemptedRuns = Number(runOutput[1]);
+          if (runOutput[3] === "completed") job.completedRuns += 1;
+        }
+        if (line.includes("conversion window ended")) job.state = "complete";
+        if (line.includes("Chrome was closed")) job.state = "stopped";
+      }
+    };
+
+    try {
+      job.child = spawn(process.execPath, [path.join(PROJECT_ROOT, "manual-conversion.js")], {
+        cwd: PROJECT_ROOT,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          BASE_URL: "https://opticonverter.com",
+          CONVERSION_SLUG: "png-to-jpg",
+          INPUT_FILE: "",
+          BROWSER_CHANNEL: "chrome",
+          MANUAL_DURATION_MS: "300000",
+          MANUAL_INTERVAL_MS: "15000",
+        },
+      });
+      job.child.stdout.on("data", addOutput);
+      job.child.stderr.on("data", addOutput);
+      job.child.on("error", (error) => {
+        job.state = "failed";
+        job.logs.push(error.message);
+        job.finishedAt = new Date().toISOString();
+      });
+      job.child.on("close", (code) => {
+        if (job.state === "running") job.state = code === 0 ? "complete" : "failed";
+        job.finishedAt = new Date().toISOString();
+      });
+      manualConversionJob = job;
+      jsonResponse(response, 202, {
+        id: job.id,
+        state: job.state,
+        attemptedRuns: job.attemptedRuns,
+        completedRuns: job.completedRuns,
+        plannedRuns: job.plannedRuns,
+        startedAt: job.startedAt,
+        locked: true,
+      });
+    } catch (error) {
+      jsonResponse(response, 500, { error: error.message || "Unable to start Chrome automation." });
+    }
+  };
+
+  return {
+    name: "manual-conversion-automation",
+    configureServer(server) {
+      server.middlewares.use(handler);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handler);
+    },
+  };
+}
+
+export default defineConfig({ plugins: [react(), siteMonitorApi(), manualConversionApi()] });

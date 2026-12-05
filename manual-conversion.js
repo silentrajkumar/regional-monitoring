@@ -45,9 +45,13 @@ const BLOCKED_TRACKERS = [
   "hotjar.com",
   "clarity.ms",
 ];
-const DURATION_MS = 5 * 60 * 1000;
-const INTERVAL_MS = 60 * 1000;
-const RUNS = 5;
+const DURATION_MS = Number(process.env.MANUAL_DURATION_MS || 5 * 60 * 1000);
+const INTERVAL_MS = Number(process.env.MANUAL_INTERVAL_MS || 15 * 1000);
+if (!Number.isFinite(DURATION_MS) || !Number.isFinite(INTERVAL_MS) || DURATION_MS < 1000 || INTERVAL_MS < 1000) {
+  console.error("MANUAL_DURATION_MS and MANUAL_INTERVAL_MS must be positive durations of at least one second.");
+  process.exit(1);
+}
+const RUNS = Math.ceil(DURATION_MS / INTERVAL_MS);
 
 function isBlockedRequest(value) {
   try {
@@ -116,7 +120,6 @@ async function main() {
   const outputDir = path.resolve("conversion-output");
   const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-conversion-"));
   const inputPath = process.env.INPUT_FILE ? path.resolve(process.env.INPUT_FILE) : path.join(fixtureDir, "sample.png");
-  const screenshotPaths = [];
   const conversions = [];
   const consoleErrors = [];
   let context;
@@ -130,31 +133,30 @@ async function main() {
     await context.route("**/*", (route) => (
       isBlockedRequest(route.request().url()) ? route.abort() : route.continue()
     ));
-    const page = await context.newPage();
-    page.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
-    page.on("pageerror", (error) => consoleErrors.push(error.message));
-
     const conversionUrl = new URL(`/${conversionSlug}`, baseUrl.origin).href;
-    const response = await page.goto(conversionUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
-    const pageStatus = response?.status() ?? null;
-    if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
-
-    const fileInput = page.locator('input[type="file"][aria-label="Choose a file to convert"]');
-    const submitButton = page.getByRole("button", { name: /^(Convert to|Compress)/ });
     const startTime = Date.now();
     const endTime = startTime + DURATION_MS;
+    const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
 
     for (let run = 1; run <= RUNS; run += 1) {
       const scheduledAt = startTime + (run - 1) * INTERVAL_MS;
       const delay = scheduledAt - Date.now();
-      if (delay > 0) await wait(delay);
+      if (delay > 0) await Promise.race([wait(delay), browserDisconnected]);
       if (Date.now() >= endTime || !browser.isConnected()) break;
 
       const runStartedAt = new Date().toISOString();
+      let page;
       try {
-        await fileInput.setInputFiles([]);
-        await fileInput.setInputFiles(inputPath);
-        await submitButton.click();
+        // Keep each run in its own visible Chrome tab.
+        page = await context.newPage();
+        page.on("console", (message) => message.type() === "error" && consoleErrors.push(message.text()));
+        page.on("pageerror", (error) => consoleErrors.push(error.message));
+        const response = await page.goto(conversionUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+        const pageStatus = response?.status() ?? null;
+        if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
+
+        await page.locator('input[type="file"][aria-label="Choose a file to convert"]').setInputFiles(inputPath);
+        await page.getByRole("button", { name: /^(Convert to|Compress)/ }).click();
         const downloadLink = page.locator("a.download-link");
         const errorStatus = page.locator(".status-message.status-error");
         const outcome = await Promise.race([
@@ -170,12 +172,11 @@ async function main() {
         await download.saveAs(outputPath);
         const screenshotPath = path.join(outputDir, `run-${run}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
-        screenshotPaths.push(screenshotPath);
-        conversions.push({ run, startedAt: runStartedAt, status: "completed", output: outputPath, screenshot: screenshotPath });
+        conversions.push({ run, startedAt: runStartedAt, status: "completed", pageStatus, output: outputPath, screenshot: screenshotPath });
         console.log(`Run ${run}/${RUNS}: completed ${conversionSlug} → ${outputPath}`);
       } catch (error) {
         conversions.push({ run, startedAt: runStartedAt, status: "failed", error: error.message });
-        console.error(`Run ${run}/${RUNS}: ${error.message}`);
+        console.error(`Run ${run}/${RUNS}: failed - ${error.message}`);
       }
 
       await fs.writeFile("manual-conversion-report.json", JSON.stringify({
@@ -183,18 +184,17 @@ async function main() {
         conversion: conversionSlug,
         durationMinutes: 5,
         intervalSeconds: 60,
-        pageStatus,
         conversions,
-        screenshotPaths,
         consoleErrors,
         updatedAt: new Date().toISOString(),
       }, null, 2));
     }
 
     const remaining = endTime - Date.now();
-    if (remaining > 0 && browser.isConnected()) await wait(remaining);
-    console.log("Five-minute conversion window ended. Chrome remains open; close it to finish this run.");
-    if (browser.isConnected()) await new Promise((resolve) => browser.once("disconnected", resolve));
+    if (remaining > 0 && browser.isConnected()) await Promise.race([wait(remaining), browserDisconnected]);
+    console.log(browser.isConnected()
+      ? `${Math.round(DURATION_MS / 60000)}-minute conversion window ended.`
+      : "Chrome was closed; stopping the conversion run.");
   } finally {
     if (browser.isConnected()) await browser.close();
     await context?.close().catch(() => {});

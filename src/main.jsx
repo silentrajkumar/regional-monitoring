@@ -40,9 +40,31 @@ function App() {
   const [countryRunning, setCountryRunning] = useState(false);
   const [countryNotice, setCountryNotice] = useState("");
   const [countryLastRun, setCountryLastRun] = useState("");
+  const [manualJob, setManualJob] = useState(null);
+  const [manualNotice, setManualNotice] = useState("");
 
   useEffect(() => localStorage.setItem("waypoint-target", JSON.stringify(target)), [target]);
   useEffect(() => localStorage.setItem("waypoint-agents", JSON.stringify(agents)), [agents]);
+
+  useEffect(() => {
+    if (!manualJob?.locked) return undefined;
+    let active = true;
+    const pollStatus = async () => {
+      try {
+        const response = await fetch("/api/manual-conversion/status");
+        const data = await response.json().catch(() => ({}));
+        if (active && response.ok) setManualJob(data);
+      } catch {
+        // Keep the last received state if the local runner restarts.
+      }
+    };
+    pollStatus();
+    const interval = setInterval(pollStatus, 2000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [manualJob?.id, manualJob?.locked]);
 
   const addAgent = (event) => {
     event.preventDefault();
@@ -138,6 +160,18 @@ function App() {
     }
   };
 
+  const startManualRun = async () => {
+    setManualNotice("");
+    try {
+      const response = await fetch("/api/manual-conversion/start", { method: "POST" });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Automation returned HTTP ${response.status}`);
+      setManualJob(data);
+    } catch (error) {
+      setManualNotice(error.message || "Unable to start Chrome automation. Run this app with npm run dev.");
+    }
+  };
+
   const lastRun = results.find((result) => result.checkedAt)?.checkedAt;
   const onlineCount = results.filter((result) => result.state === "up").length;
 
@@ -185,6 +219,20 @@ function App() {
             </div>)}
           </div>
         </>}
+        <div className="manual-run-control">
+          <div>
+            <strong>Five-minute conversion automation</strong>
+            <p>Start a browser-only PNG-to-JPG conversion every 15 seconds. Chrome opens a fresh tab per run; tabs remain open until the five-minute run ends.</p>
+          </div>
+          <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked)}>
+            {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
+          </button>
+        </div>
+        {manualNotice && <div className="notice" role="alert">{manualNotice}</div>}
+        {manualJob && manualJob.state !== "idle" && <div className={`manual-run-status ${manualJob.state}`} role="status">
+          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Stopped because Chrome was closed" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
+          {manualJob.logs?.slice(-3).map((line, index) => <code key={`${manualJob.id}-${index}`}>{line}</code>)}
+        </div>}
       </section>
 
       <section className="panel country-monitor" aria-labelledby="country-monitor-title">

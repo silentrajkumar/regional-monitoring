@@ -27,9 +27,11 @@ npm run test:regions
 
 ## Manual one-conversion browser run
 
-Run `npm run convert:manual` with `BASE_URL` set to the site you want to use. It opens a visible Chrome window and performs one conversion at the start, then once per minute for five minutes (up to five conversions). It saves each output and screenshot under `conversion-output/`, then leaves Chrome open for review. Close Chrome to end the process.
+Run `npm run convert:manual` with `BASE_URL` set to the site you want to use. It opens a visible Chrome window and a fresh tab for each conversion: one at the start, then once every 15 seconds for five minutes (up to 20 conversions). Tabs stay open during the run. Outputs and screenshots are saved under `conversion-output/`; Chrome closes at the end. Closing Chrome early stops the run.
 
 For `https://opticonverter.com`, the script only permits the browser-side PNG-to-JPG converter and a generated local sample image; it blocks the API subdomain and common analytics/ad hosts. The PNG is converted in the browser and is not uploaded. Other staging hosts can use `CONVERSION_SLUG` and `INPUT_FILE` to select a matching converter and fixture.
+
+The **Start 5-minute run** button in the on-demand monitoring panel launches the same visible Chrome automation locally. It is available while the Vite dev or preview server is running and reports run progress in the dashboard. Each click opens a tab immediately, then one every 15 seconds for five minutes.
 
 PowerShell example:
 
