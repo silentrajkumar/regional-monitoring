@@ -6,6 +6,12 @@ A standalone React and Vite dashboard for on-demand availability and latency che
 
 From this directory, run `npm install` and then `npm run dev`. The app is available at the local URL printed by Vite. Run `npm run build` to create a production bundle.
 
+## Read-only OptiConverter monitoring
+
+While running `npm run dev` or `npm run preview`, use **Run all endpoint checks** to check every same-host URL listed by `https://opticonverter.com/sitemap.xml`, plus the read-only `/health` and `/formats` API endpoints. Page checks use `HEAD`; API checks use `GET`. Requests are limited to eight concurrent checks, follow only redirects that remain on `opticonverter.com`, and do not submit forms or create site data. A run starts only when you click the button.
+
+The sitemap monitor is served by the local Vite server middleware, so it is available in development and local preview. A static production host needs a server-side endpoint for `/api/site-monitor/run` to provide this feature.
+
 ## Configure probe agents
 
 Add up to eight HTTPS probe agent URLs in the dashboard. Each agent needs to support browser CORS requests from the dashboard origin and expose `POST /api/check`.
