@@ -29,9 +29,9 @@ npm run test:regions
 
 Run `npm run convert:manual` with `BASE_URL` set to the site you want to use. It opens a visible Chrome window and a fresh tab for each conversion: one at the start, then once every 15 seconds for five minutes (up to 20 conversions). Tabs stay open during the run. Outputs and screenshots are saved under `conversion-output/`; Chrome closes at the end. Closing Chrome early stops the run.
 
-For `https://opticonverter.com`, the script only permits the browser-side PNG-to-JPG converter and a generated local sample image; it blocks the API subdomain and common analytics/ad hosts. The PNG is converted in the browser and is not uploaded. Other staging hosts can use `CONVERSION_SLUG` and `INPUT_FILE` to select a matching converter and fixture.
+For `https://opticonverter.com`, the script rotates through PNG-to-JPG, JPG-to-PNG, WebP-to-PNG, WebP-to-JPG, PNG-to-WebP, and JPG-to-WebP, using generated local sample images. These browser-side conversions do not upload files; the script blocks the API subdomain and common analytics/ad hosts. Other staging hosts can use `CONVERSION_SLUG` and `INPUT_FILE` to select a matching converter and fixture.
 
-The **Start 5-minute run** button in the on-demand monitoring panel launches the same visible Chrome automation locally. It is available while the Vite dev or preview server is running and reports run progress in the dashboard. Each click opens a tab immediately, then one every 15 seconds for five minutes. **Cancel run** closes Chrome and ends remaining scheduled runs; outputs already saved remain available.
+The **Start 5-minute run** button in the on-demand monitoring panel launches the visible Chrome automation locally. It is available while the Vite dev or preview server is running and reports run progress in the dashboard. Each click starts immediately, then opens a fresh tab every 15 seconds for five minutes, rotating through the six browser-side image converters above. **Cancel run** closes Chrome and ends remaining scheduled runs; outputs already saved remain available.
 
 PowerShell example:
 

@@ -234,7 +234,7 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Five-minute conversion automation</strong>
-            <p>Start a browser-only PNG-to-JPG conversion every 15 seconds. Chrome opens a fresh tab per run; tabs remain open until the five-minute run ends.</p>
+            <p>Rotate through six browser-only image converters every 15 seconds. Chrome opens a fresh tab per run; tabs remain open until the five-minute run ends.</p>
           </div>
           <div className="manual-run-actions">
             <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked)}>

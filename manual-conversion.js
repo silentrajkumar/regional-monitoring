@@ -1,5 +1,4 @@
-// Open a visible Chrome tab and perform one conversion per minute for five
-// minutes. Production runs are limited to browser-side PNG-to-JPG conversion.
+// Open a visible Chrome tab and perform one conversion every 15 seconds for five minutes.
 
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
@@ -30,8 +29,16 @@ if (!/^[a-z0-9-]+$/.test(conversionSlug)) {
 
 const PRODUCTION_HOSTS = new Set(["opticonverter.com", "www.opticonverter.com"]);
 const productionRun = PRODUCTION_HOSTS.has(baseUrl.hostname.toLowerCase());
-if (productionRun && (conversionSlug !== "png-to-jpg" || process.env.INPUT_FILE)) {
-  console.error("Production automation is limited to the local sample PNG-to-JPG conversion.");
+const browserImageConverters = [
+  { slug: "png-to-jpg", input: "png" },
+  { slug: "jpg-to-png", input: "jpg" },
+  { slug: "webp-to-png", input: "webp" },
+  { slug: "webp-to-jpg", input: "webp" },
+  { slug: "png-to-webp", input: "png" },
+  { slug: "jpg-to-webp", input: "jpg" },
+];
+if (productionRun && process.env.INPUT_FILE) {
+  console.error("Production automation only uses generated local image samples.");
   process.exit(1);
 }
 
@@ -148,7 +155,27 @@ async function main() {
     await context.route("**/*", (route) => (
       isBlockedRequest(route.request().url()) ? route.abort() : route.continue()
     ));
-    const conversionUrl = new URL(`/${conversionSlug}`, baseUrl.origin).href;
+    const fixtures = { png: inputPath };
+    if (productionRun) {
+      const fixturePage = await context.newPage();
+      const pngDataUrl = `data:image/png;base64,${(await fs.readFile(inputPath)).toString("base64")}`;
+      for (const [format, mimeType] of [["jpg", "image/jpeg"], ["webp", "image/webp"]]) {
+        const base64 = await fixturePage.evaluate(async ({ dataUrl, type }) => {
+          const image = new Image();
+          image.src = dataUrl;
+          await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          canvas.getContext("2d").drawImage(image, 0, 0);
+          return canvas.toDataURL(type).split(",")[1];
+        }, { dataUrl: pngDataUrl, type: mimeType });
+        if (!base64) throw new Error(`Chrome cannot generate the local ${format.toUpperCase()} sample.`);
+        fixtures[format] = path.join(fixtureDir, `sample.${format}`);
+        await fs.writeFile(fixtures[format], Buffer.from(base64, "base64"));
+      }
+      await fixturePage.close();
+    }
     const startTime = Date.now();
     const endTime = startTime + DURATION_MS;
     const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
@@ -161,6 +188,11 @@ async function main() {
       if (Date.now() >= endTime || !browser.isConnected()) break;
 
       const runStartedAt = new Date().toISOString();
+      const converter = productionRun
+        ? browserImageConverters[(run - 1) % browserImageConverters.length]
+        : { slug: conversionSlug, input: process.env.INPUT_FILE ? null : "png" };
+      const currentInputPath = process.env.INPUT_FILE ? inputPath : fixtures[converter.input];
+      const conversionUrl = new URL(`/${converter.slug}`, baseUrl.origin).href;
       let page;
       try {
         // Keep each run in its own visible Chrome tab.
@@ -171,7 +203,7 @@ async function main() {
         const pageStatus = response?.status() ?? null;
         if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
 
-        await page.locator('input[type="file"][aria-label="Choose a file to convert"]').setInputFiles(inputPath);
+        await page.locator('input[type="file"][aria-label="Choose a file to convert"]').setInputFiles(currentInputPath);
         await page.getByRole("button", { name: /^(Convert to|Compress)/ }).click();
         const downloadLink = page.locator("a.download-link");
         const errorStatus = page.locator(".status-message.status-error");
@@ -188,20 +220,20 @@ async function main() {
         await download.saveAs(outputPath);
         const screenshotPath = path.join(outputDir, `run-${run}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
-        conversions.push({ run, startedAt: runStartedAt, status: "completed", pageStatus, output: outputPath, screenshot: screenshotPath });
-        console.log(`Run ${run}/${RUNS}: completed ${conversionSlug} → ${outputPath}`);
+        conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "completed", pageStatus, output: outputPath, screenshot: screenshotPath });
+        console.log(`Run ${run}/${RUNS}: completed ${converter.slug} → ${outputPath}`);
       } catch (error) {
         if (stopRequested) {
           console.log("Automation stopped by user.");
         } else {
-          conversions.push({ run, startedAt: runStartedAt, status: "failed", error: error.message });
-          console.error(`Run ${run}/${RUNS}: failed - ${error.message}`);
+          conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "failed", error: error.message });
+          console.error(`Run ${run}/${RUNS}: failed ${converter.slug} - ${error.message}`);
         }
       }
 
       await fs.writeFile("manual-conversion-report.json", JSON.stringify({
         baseUrl: baseUrl.origin,
-        conversion: conversionSlug,
+        conversion: productionRun ? "rotating-browser-image-converters" : conversionSlug,
         durationMinutes: DURATION_MS / 60000,
         intervalSeconds: INTERVAL_MS / 1000,
         conversions,
