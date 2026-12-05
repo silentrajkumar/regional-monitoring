@@ -25,6 +25,30 @@ $env:BASE_URL = "http://localhost:5173"
 npm run test:regions
 ```
 
+## Manual one-conversion browser run
+
+Run `npm run convert:manual` with `BASE_URL` set to the site you want to use. It opens a visible Chrome window and performs one conversion at the start, then once per minute for five minutes (up to five conversions). It saves each output and screenshot under `conversion-output/`, then leaves Chrome open for review. Close Chrome to end the process.
+
+For `https://opticonverter.com`, the script only permits the browser-side PNG-to-JPG converter and a generated local sample image; it blocks the API subdomain and common analytics/ad hosts. The PNG is converted in the browser and is not uploaded. Other staging hosts can use `CONVERSION_SLUG` and `INPUT_FILE` to select a matching converter and fixture.
+
+PowerShell example:
+
+```powershell
+$env:BASE_URL = "https://opticonverter.com"
+npm run convert:manual
+```
+
+For example, to run one JPG-to-PNG conversion with your own fixture:
+
+```powershell
+$env:BASE_URL = "http://localhost:5174"
+$env:CONVERSION_SLUG = "jpg-to-png"
+$env:INPUT_FILE = "C:\fixtures\sample.jpg"
+npm run convert:manual
+```
+
+The script uses the installed stable Chrome by default. Set `BROWSER_CHANNEL=chromium` after running `npx playwright install chromium` if Chrome is unavailable.
+
 ## Configure probe agents
 
 Add up to eight HTTPS probe agent URLs in the dashboard. Each agent needs to support browser CORS requests from the dashboard origin and expose `POST /api/check`.

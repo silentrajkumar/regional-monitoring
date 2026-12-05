@@ -7,7 +7,8 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "test:regions": "node region-test.js"
+    "test:regions": "node region-test.js",
+    "convert:manual": "node manual-conversion.js"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.0.4",

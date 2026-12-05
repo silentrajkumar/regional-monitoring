@@ -9,3 +9,5 @@ coverage/
 logs/
 screenshots/
 region-report.json
+manual-conversion-report.json
+conversion-output/
