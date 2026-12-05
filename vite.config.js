@@ -263,6 +263,16 @@ function manualConversionApi() {
           manualConversionJob.logs.push(`Unable to stop automation: ${error.message}`);
         }
       });
+      const forceStopTimer = setTimeout(() => {
+        if (child.exitCode !== null) return;
+        if (child.connected) child.disconnect();
+        const killTimer = setTimeout(() => {
+          if (child.exitCode === null) child.kill();
+        }, 2000);
+        killTimer.unref();
+      }, 5000);
+      forceStopTimer.unref();
+      child.once("close", () => clearTimeout(forceStopTimer));
       jsonResponse(response, 202, {
         id: manualConversionJob.id,
         state: manualConversionJob.state,

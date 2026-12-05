@@ -117,10 +117,16 @@ function wait(ms) {
 async function main() {
   const browserChannel = process.env.BROWSER_CHANNEL || "chrome";
   let browser;
+  let browserClosePromise;
   let stopRequested = false;
+  const closeBrowser = () => {
+    if (!browser?.isConnected()) return Promise.resolve();
+    if (!browserClosePromise) browserClosePromise = browser.close().catch(() => {});
+    return browserClosePromise;
+  };
   const requestStop = () => {
     stopRequested = true;
-    if (browser?.isConnected()) browser.close().catch(() => {});
+    void closeBrowser();
   };
   process.on("message", (message) => message?.type === "stop" && requestStop());
   process.once("SIGTERM", requestStop);
@@ -211,8 +217,7 @@ async function main() {
       ? stopRequested ? "Automation stopped by user." : `${Math.round(DURATION_MS / 60000)}-minute conversion window ended.`
       : "Chrome was closed; stopping the conversion run.");
   } finally {
-    if (browser.isConnected()) await browser.close();
-    await context?.close().catch(() => {});
+    await closeBrowser();
     await fs.rm(fixtureDir, { recursive: true, force: true });
   }
 }
@@ -220,4 +225,6 @@ async function main() {
 main().catch((error) => {
   console.error(error);
   process.exitCode = 1;
+}).finally(() => {
+  if (process.connected) process.disconnect();
 });
