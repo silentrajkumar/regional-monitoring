@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MONITOR_COUNTRIES } from "./countries.js";
 import "./style.css";
@@ -42,11 +42,10 @@ function App() {
   const [countryLastRun, setCountryLastRun] = useState("");
   const [manualJob, setManualJob] = useState(null);
   const [manualNotice, setManualNotice] = useState("");
-  const [manualFile, setManualFile] = useState(null);
   const [manualFiles, setManualFiles] = useState([]);
   const [outputDirectory, setOutputDirectory] = useState("");
-  const manualFileInputRef = useRef(null);
-  const startAfterFilePickRef = useRef(false);
+  const [inputFiles, setInputFiles] = useState([]);
+  const [inputDirectory, setInputDirectory] = useState("");
 
   useEffect(() => localStorage.setItem("waypoint-target", JSON.stringify(target)), [target]);
   useEffect(() => localStorage.setItem("waypoint-agents", JSON.stringify(agents)), [agents]);
@@ -71,10 +70,19 @@ function App() {
       } catch {
         // Downloads can still be reached from the configured output folder.
       }
+      try {
+        const response = await fetch("/api/manual-conversion/input-files");
+        const data = await response.json().catch(() => ({}));
+        if (active && response.ok) {
+          setInputFiles(data.files || []);
+          setInputDirectory(data.directory || "");
+        }
+      } catch {
+        // The runner reports input folder errors when Start is clicked.
+      }
     };
     pollStatus();
-    if (!manualJob?.locked) return () => { active = false; };
-    const interval = setInterval(pollStatus, 2000);
+    const interval = setInterval(pollStatus, manualJob?.locked ? 2000 : 5000);
     return () => {
       active = false;
       clearInterval(interval);
@@ -175,22 +183,10 @@ function App() {
     }
   };
 
-  const startManualRun = async (selectedFile = manualFile) => {
+  const startManualRun = async () => {
     setManualNotice("");
-    if (!selectedFile) {
-      startAfterFilePickRef.current = true;
-      manualFileInputRef.current?.click();
-      return;
-    }
     try {
-      const response = await fetch("/api/manual-conversion/start", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "X-File-Name": encodeURIComponent(selectedFile.name),
-        },
-        body: selectedFile,
-      });
+      const response = await fetch("/api/manual-conversion/start", { method: "POST" });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `Automation returned HTTP ${response.status}`);
       setManualJob(data);
@@ -261,28 +257,11 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Five-minute conversion automation</strong>
-            <p>Click Start and choose one local file up to 50 MB if you have not already selected it. Browser-only image conversions use generated samples every 10 seconds; every 20 seconds, the selected file goes to the next matching server-side converter. Each tab closes after its conversion, and downloads go to <code>{outputDirectory || "C:\\Users\\rajku\\Documents\\conversion_files"}</code>.</p>
+            <p>Runs server-side converters only. Every 20 seconds, it chooses the next compatible file from <code>{inputDirectory || "C:\\Users\\rajku\\Documents\\conversion_input"}</code>, uploads it to OptiConverter, saves the result under <code>{outputDirectory || "C:\\Users\\rajku\\Documents\\conversion_files"}</code>, then closes that tab.</p>
+            <small className="manual-input-summary">{inputFiles.length} supported input file{inputFiles.length === 1 ? "" : "s"} found{inputFiles.length > 0 ? `: ${inputFiles.slice(0, 5).join(", ")}` : ". Add supported files to the input folder before starting."}</small>
           </div>
           <div className="manual-run-actions">
-            <label className="manual-file-picker">
-              <span>{manualFile ? manualFile.name : "Choose local file (max 50 MB)"}</span>
-              <input
-                ref={manualFileInputRef}
-                type="file"
-                accept=".jpg,.jpeg,.png,.heic,.heif,.avif,.webp,.pdf,.mp3,.wav,.mp4,.m4a,.flac,.mov,.mkv,.docx"
-                onChange={(event) => {
-                  const selectedFile = event.target.files?.[0] || null;
-                  setManualFile(selectedFile);
-                  if (selectedFile && startAfterFilePickRef.current) {
-                    startAfterFilePickRef.current = false;
-                    void startManualRun(selectedFile);
-                  }
-                }}
-                disabled={Boolean(manualJob?.locked)}
-                aria-label="Choose local file for server-side conversions"
-              />
-            </label>
-            <button className="add-button manual-start" type="button" onClick={() => startManualRun()} disabled={Boolean(manualJob?.locked)}>
+            <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked) || inputFiles.length === 0}>
               {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
             </button>
             <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={!manualJob?.locked || manualJob.state === "stopping"}>

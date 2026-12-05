@@ -25,30 +25,21 @@ $env:BASE_URL = "http://localhost:5173"
 npm run test:regions
 ```
 
-## Manual one-conversion browser run
+## Timed conversion run
 
-Set `CONVERSION_OUTPUT_DIR` in `.env` to choose where downloaded files and screenshots are saved. The default is `C:/Users/rajku/Documents/conversion_files`. Example: `CONVERSION_OUTPUT_DIR=C:/Users/rajku/Documents/conversion_files`.
+Set `CONVERSION_INPUT_DIR` and `CONVERSION_OUTPUT_DIR` in `.env`. The defaults are `C:/Users/rajku/Documents/conversion_input` and `C:/Users/rajku/Documents/conversion_files`.
 
-Run `npm run convert:manual` with `BASE_URL` set to the site you want to use. It opens a visible Chrome window and a fresh tab for each conversion: one at the start, then once every 10 seconds for five minutes. Each tab closes after its output is saved. Chrome closes at the end. Closing Chrome early stops the run.
+The runner scans the input folder and its subfolders at each interval, then chooses a file and a server-side converter that supports its extension.
 
-For `https://opticonverter.com`, the script rotates through PNG-to-JPG, JPG-to-PNG, WebP-to-PNG, WebP-to-JPG, PNG-to-WebP, and JPG-to-WebP every 10 seconds with generated local samples. Every 20 seconds it uses the selected local file for the next server-side converter that accepts that file type. Server-side conversions upload the selected file to OptiConverter. The script blocks analytics/ad hosts and permits the production conversion API only while submitting a scheduled server conversion. Other staging hosts can use `CONVERSION_SLUG` and `INPUT_FILE` to select a matching converter and fixture.
+The **Start 5-minute run** button runs server-side converters only. It starts one conversion immediately, then selects another input file and compatible converter every 20 seconds. Each tab closes after its output is saved. Results appear in the dashboard with direct **Download** links. The input file is uploaded to OptiConverter for conversion; the original files remain in the input folder. **Cancel run** closes Chrome and ends remaining scheduled conversions.
 
-The **Start 5-minute run** button in the on-demand monitoring panel launches the visible Chrome automation locally. If no file is selected, Start opens the system file picker; choose one file up to 50 MB. Browser-side image conversions run every 10 seconds with generated samples; every 20 seconds the selected file is uploaded to the next compatible server-side converter. Each conversion tab closes after its output is saved. The dashboard lists the latest saved files with individual **Download** links. The selected file is temporarily staged outside the project folder and deleted when the run ends. **Cancel run** closes Chrome and ends remaining scheduled runs; outputs already saved remain available.
+To run the script directly, set `BASE_URL=https://opticonverter.com` and run `npm run convert:manual`. The local dashboard sets this automatically when you click Start.
 
 PowerShell example:
 
 ```powershell
 $env:BASE_URL = "https://opticonverter.com"
-$env:INPUT_FILE = "C:\fixtures\sample.png"
-npm run convert:manual
-```
-
-For example, to run one JPG-to-PNG conversion with your own fixture:
-
-```powershell
-$env:BASE_URL = "http://localhost:5174"
-$env:CONVERSION_SLUG = "jpg-to-png"
-$env:INPUT_FILE = "C:\fixtures\sample.jpg"
+$env:CONVERSION_INPUT_DIR = "C:\Users\rajku\Documents\conversion_input"
 npm run convert:manual
 ```
 

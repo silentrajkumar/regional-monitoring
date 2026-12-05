@@ -1,16 +1,17 @@
-// Run local image conversions every 10 seconds and matching server converters every 20 seconds.
+// Run matching server-side conversions from a local input folder every 20 seconds.
 
 import { chromium, devices } from "playwright";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { deflateSync } from "node:zlib";
 import { loadEnv } from "vite";
 
 const fileEnv = loadEnv(process.env.NODE_ENV || "development", process.cwd(), "");
 const configuredOutputDir = process.env.CONVERSION_OUTPUT_DIR
   || fileEnv.CONVERSION_OUTPUT_DIR
   || "C:\\Users\\rajku\\Documents\\conversion_files";
+const configuredInputDir = process.env.CONVERSION_INPUT_DIR
+  || fileEnv.CONVERSION_INPUT_DIR
+  || "C:\\Users\\rajku\\Documents\\conversion_input";
 
 const BASE_URL = process.env.BASE_URL;
 if (!BASE_URL) {
@@ -27,22 +28,6 @@ try {
   process.exit(1);
 }
 
-const conversionSlug = process.env.CONVERSION_SLUG || "png-to-jpg";
-if (!/^[a-z0-9-]+$/.test(conversionSlug)) {
-  console.error("CONVERSION_SLUG must contain only lowercase letters, numbers, and hyphens.");
-  process.exit(1);
-}
-
-const PRODUCTION_HOSTS = new Set(["opticonverter.com", "www.opticonverter.com"]);
-const productionRun = PRODUCTION_HOSTS.has(baseUrl.hostname.toLowerCase());
-const browserImageConverters = [
-  { slug: "png-to-jpg", input: "png" },
-  { slug: "jpg-to-png", input: "jpg" },
-  { slug: "webp-to-png", input: "webp" },
-  { slug: "webp-to-jpg", input: "webp" },
-  { slug: "png-to-webp", input: "png" },
-  { slug: "jpg-to-webp", input: "jpg" },
-];
 const serverConverters = [
   { slug: "jpg-to-pdf", inputs: ["jpg", "jpeg"] },
   { slug: "png-to-pdf", inputs: ["png"] },
@@ -67,18 +52,6 @@ const serverConverters = [
   { slug: "pdf-to-word", inputs: ["pdf"] },
   { slug: "compress-pdf", inputs: ["pdf"] },
 ];
-const inputExtension = process.env.INPUT_FILE ? path.extname(process.env.INPUT_FILE).slice(1).toLowerCase() : "";
-const matchingServerConverters = productionRun
-  ? serverConverters.filter(({ inputs }) => inputs.includes(inputExtension))
-  : [];
-if (productionRun && !process.env.INPUT_FILE) {
-  console.error("Choose a local sample file before starting production automation.");
-  process.exit(1);
-}
-if (productionRun && !matchingServerConverters.length) {
-  console.error(`No server converter accepts the selected .${inputExtension || "unknown"} file.`);
-  process.exit(1);
-}
 
 const BLOCKED_TRACKERS = [
   "google-analytics.com",
@@ -91,15 +64,13 @@ const BLOCKED_TRACKERS = [
   "clarity.ms",
 ];
 const DURATION_MS = Number(process.env.MANUAL_DURATION_MS || 5 * 60 * 1000);
-const INTERVAL_MS = Number(process.env.MANUAL_INTERVAL_MS || 10 * 1000);
 const SERVER_INTERVAL_MS = 20 * 1000;
-if (!Number.isFinite(DURATION_MS) || !Number.isFinite(INTERVAL_MS) || DURATION_MS < 1000 || INTERVAL_MS < 1000) {
-  console.error("MANUAL_DURATION_MS and MANUAL_INTERVAL_MS must be positive durations of at least one second.");
+if (!Number.isFinite(DURATION_MS) || DURATION_MS < 1000) {
+  console.error("MANUAL_DURATION_MS must be a positive duration of at least one second.");
   process.exit(1);
 }
-const RUNS = Math.ceil(DURATION_MS / INTERVAL_MS);
-const SERVER_RUNS = productionRun ? Math.ceil(DURATION_MS / SERVER_INTERVAL_MS) : 0;
-const PLANNED_RUNS = RUNS + SERVER_RUNS;
+const RUNS = Math.ceil(DURATION_MS / SERVER_INTERVAL_MS);
+const PLANNED_RUNS = RUNS;
 let allowConversionApi = false;
 
 function isBlockedRequest(value) {
@@ -112,58 +83,47 @@ function isBlockedRequest(value) {
   }
 }
 
-function pngCrc32(buffer) {
-  let crc = 0xffffffff;
-  for (const byte of buffer) {
-    crc ^= byte;
-    for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type, data) {
-  const typeBytes = Buffer.from(type, "ascii");
-  const chunk = Buffer.alloc(12 + data.length);
-  chunk.writeUInt32BE(data.length, 0);
-  typeBytes.copy(chunk, 4);
-  data.copy(chunk, 8);
-  chunk.writeUInt32BE(pngCrc32(Buffer.concat([typeBytes, data])), 8 + data.length);
-  return chunk;
-}
-
-function makeSamplePng() {
-  const width = 24;
-  const height = 24;
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0);
-  header.writeUInt32BE(height, 4);
-  header[8] = 8;
-  header[9] = 6;
-  const raw = Buffer.alloc(height * (1 + width * 4));
-  for (let y = 0; y < height; y += 1) {
-    const rowStart = y * (1 + width * 4);
-    raw[rowStart] = 0;
-    for (let x = 0; x < width; x += 1) {
-      const pixel = rowStart + 1 + x * 4;
-      raw[pixel] = 50;
-      raw[pixel + 1] = 120;
-      raw[pixel + 2] = 198;
-      raw[pixel + 3] = 255;
-    }
-  }
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    pngChunk("IHDR", header),
-    pngChunk("IDAT", deflateSync(raw)),
-    pngChunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function collectInputFiles(directory) {
+  const files = [];
+  const pending = [directory];
+  while (pending.length) {
+    const currentDirectory = pending.pop();
+    let entries;
+    try {
+      entries = await fs.readdir(currentDirectory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      const entryPath = path.join(currentDirectory, entry.name);
+      if (entry.isDirectory()) pending.push(entryPath);
+      else if (entry.isFile()) files.push(entryPath);
+    }
+  }
+  return files.sort((a, b) => a.localeCompare(b));
+}
+
+function makeConversionTasks(files) {
+  return files.flatMap((filePath) => {
+    const extension = path.extname(filePath).slice(1).toLowerCase();
+    return serverConverters
+      .filter(({ inputs }) => inputs.includes(extension))
+      .map((converter) => ({ converter, sourcePath: filePath }));
+  });
+}
+
 async function main() {
+  const initialFiles = process.env.INPUT_FILE
+    ? [path.resolve(process.env.INPUT_FILE)]
+    : await collectInputFiles(configuredInputDir);
+  if (!makeConversionTasks(initialFiles).length) {
+    throw new Error(`No supported conversion files were found in ${configuredInputDir}. Add supported files, then start again.`);
+  }
   const browserChannel = process.env.BROWSER_CHANNEL || "chrome";
   let browser;
   let browserClosePromise;
@@ -180,52 +140,26 @@ async function main() {
   process.on("message", (message) => message?.type === "stop" && requestStop());
   process.once("SIGTERM", requestStop);
   process.once("SIGINT", requestStop);
-  browser = await chromium.launch({ headless: false, channel: browserChannel });
   const outputDir = path.resolve(configuredOutputDir);
-  const fixtureDir = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-conversion-"));
-  const samplePngPath = path.join(fixtureDir, "sample.png");
-  const inputPath = process.env.INPUT_FILE ? path.resolve(process.env.INPUT_FILE) : samplePngPath;
   const conversions = [];
   const consoleErrors = [];
   let context;
 
   try {
+    browser = await chromium.launch({ headless: false, channel: browserChannel });
     await fs.mkdir(outputDir, { recursive: true });
-    if (productionRun || !process.env.INPUT_FILE) await fs.writeFile(samplePngPath, makeSamplePng());
-    else await fs.access(inputPath);
 
     context = await browser.newContext({ ...devices["Desktop Chrome"], acceptDownloads: true });
     await context.route("**/*", (route) => (
       isBlockedRequest(route.request().url()) ? route.abort() : route.continue()
     ));
-    const fixtures = { png: samplePngPath };
-    if (productionRun) {
-      const fixturePage = await context.newPage();
-      const pngDataUrl = `data:image/png;base64,${(await fs.readFile(samplePngPath)).toString("base64")}`;
-      for (const [format, mimeType] of [["jpg", "image/jpeg"], ["webp", "image/webp"]]) {
-        const base64 = await fixturePage.evaluate(async ({ dataUrl, type }) => {
-          const image = new Image();
-          image.src = dataUrl;
-          await image.decode();
-          const canvas = document.createElement("canvas");
-          canvas.width = image.naturalWidth;
-          canvas.height = image.naturalHeight;
-          canvas.getContext("2d").drawImage(image, 0, 0);
-          return canvas.toDataURL(type).split(",")[1];
-        }, { dataUrl: pngDataUrl, type: mimeType });
-        if (!base64) throw new Error(`Chrome cannot generate the local ${format.toUpperCase()} sample.`);
-        fixtures[format] = path.join(fixtureDir, `sample.${format}`);
-        await fs.writeFile(fixtures[format], Buffer.from(base64, "base64"));
-      }
-      await fixturePage.close();
-    }
     // Keep the visible Chrome window alive while each completed conversion tab is closed.
     await context.newPage();
     const startTime = Date.now();
     const endTime = startTime + DURATION_MS;
     const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
     let eventNumber = 0;
-    let serverRunIndex = 0;
+    let taskCursor = 0;
 
     const performConversion = async ({ converter, sourcePath, kind, index }) => {
       const page = await context.newPage();
@@ -239,7 +173,7 @@ async function main() {
         const pageStatus = response?.status() ?? null;
         if (pageStatus && pageStatus >= 400) throw new Error(`Converter page returned HTTP ${pageStatus}`);
         await page.locator('input[type="file"][aria-label="Choose a file to convert"]').setInputFiles(sourcePath);
-        if (kind === "server") allowConversionApi = true;
+        allowConversionApi = true;
         await page.getByRole("button", { name: /^(Convert to|Compress)/ }).click();
         const downloadLink = page.locator("a.download-link");
         const errorStatus = page.locator(".status-message.status-error");
@@ -251,9 +185,9 @@ async function main() {
         const [download] = await Promise.all([page.waitForEvent("download"), downloadLink.click()]);
         const outputName = path.basename(download.suggestedFilename()).replace(/[<>:"/\\|?*]/g, "_");
         if (!outputName || outputName === "." || outputName === "..") throw new Error("Invalid output filename from converter.");
-        const outputPath = path.join(outputDir, `${kind}-${index}-${outputName}`);
+        const outputPath = path.join(outputDir, `run-${index}-${outputName}`);
         await download.saveAs(outputPath);
-        const screenshotPath = path.join(outputDir, `${kind}-${index}.png`);
+        const screenshotPath = path.join(outputDir, `run-${index}.png`);
         await page.screenshot({ path: screenshotPath, fullPage: true, animations: "disabled" });
         return { pageStatus, output: outputPath, screenshot: screenshotPath };
       } finally {
@@ -264,58 +198,46 @@ async function main() {
 
     for (let run = 1; run <= RUNS; run += 1) {
       if (stopRequested) break;
-      const scheduledAt = startTime + (run - 1) * INTERVAL_MS;
+      const scheduledAt = startTime + (run - 1) * SERVER_INTERVAL_MS;
       const delay = scheduledAt - Date.now();
       if (delay > 0) await Promise.race([wait(delay), browserDisconnected]);
       if (Date.now() >= endTime || !browser.isConnected()) break;
 
       const runStartedAt = new Date().toISOString();
-      const converter = productionRun
-        ? browserImageConverters[(run - 1) % browserImageConverters.length]
-        : { slug: conversionSlug, input: process.env.INPUT_FILE ? null : "png" };
-      const currentInputPath = productionRun
-        ? fixtures[converter.input]
-        : process.env.INPUT_FILE ? inputPath : fixtures[converter.input];
-      try {
-        const result = await performConversion({ converter, sourcePath: currentInputPath, kind: "browser", index: run });
-        const outputPath = result.output;
-        conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "completed", ...result });
+      const currentFiles = process.env.INPUT_FILE
+        ? [path.resolve(process.env.INPUT_FILE)]
+        : await collectInputFiles(configuredInputDir);
+      const tasks = makeConversionTasks(currentFiles);
+      if (!tasks.length) {
         eventNumber += 1;
-        console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed browser conversion ${converter.slug} → ${outputPath}`);
-      } catch (error) {
-        if (stopRequested) {
-          console.log("Automation stopped by user.");
-        } else {
-          conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, status: "failed", error: error.message });
-          eventNumber += 1;
-          console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed browser conversion ${converter.slug} - ${error.message}`);
-        }
-      }
-
-      if (productionRun && run % 2 === 1 && !stopRequested && browser.isConnected() && Date.now() < endTime) {
-        const converter = matchingServerConverters[serverRunIndex % matchingServerConverters.length];
-        serverRunIndex += 1;
-        const checkStartedAt = new Date().toISOString();
+        conversions.push({ run, startedAt: runStartedAt, status: "failed", error: "No supported input files found." });
+        console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed - no supported files in ${configuredInputDir}`);
+      } else {
+        const task = tasks[taskCursor % tasks.length];
+        taskCursor += 1;
+        const { converter, sourcePath } = task;
         try {
-          const result = await performConversion({ converter, sourcePath: inputPath, kind: "server", index: serverRunIndex });
-          conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: converter.slug, kind: "server-conversion", status: "completed", ...result });
+          const result = await performConversion({ converter, sourcePath, kind: "server", index: run });
+          conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), status: "completed", ...result });
           eventNumber += 1;
-          console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed server conversion ${converter.slug}`);
+          console.log(`Run ${eventNumber}/${PLANNED_RUNS}: completed ${converter.slug} using ${path.basename(sourcePath)}`);
         } catch (error) {
-          if (!stopRequested) {
-            conversions.push({ run: eventNumber + 1, startedAt: checkStartedAt, conversion: converter.slug, kind: "server-conversion", status: "failed", error: error.message });
+          if (stopRequested) {
+            console.log("Automation stopped by user.");
+          } else {
+            conversions.push({ run, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), status: "failed", error: error.message });
             eventNumber += 1;
-            console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed server conversion ${converter.slug} - ${error.message}`);
+            console.error(`Run ${eventNumber}/${PLANNED_RUNS}: failed ${converter.slug} using ${path.basename(sourcePath)} - ${error.message}`);
           }
         }
       }
 
       await fs.writeFile("manual-conversion-report.json", JSON.stringify({
         baseUrl: baseUrl.origin,
-        conversion: productionRun ? "rotating-browser-and-matching-server-converters" : conversionSlug,
+        conversion: "rotating-server-converters-from-input-folder",
         durationMinutes: DURATION_MS / 60000,
-        browserConversionIntervalSeconds: INTERVAL_MS / 1000,
         serverConversionIntervalSeconds: SERVER_INTERVAL_MS / 1000,
+        inputDirectory: configuredInputDir,
         conversions,
         consoleErrors,
         updatedAt: new Date().toISOString(),
@@ -330,7 +252,6 @@ async function main() {
       : "Chrome was closed; stopping the conversion run.");
   } finally {
     await closeBrowser();
-    await fs.rm(fixtureDir, { recursive: true, force: true });
   }
 }
 

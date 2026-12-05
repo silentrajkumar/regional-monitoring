@@ -1,12 +1,9 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { spawn } from "node:child_process";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { MONITOR_COUNTRIES } from "./src/countries.js";
 
@@ -22,10 +19,12 @@ const fileEnv = loadEnv("development", PROJECT_ROOT, "");
 const CONVERSION_OUTPUT_DIR = path.resolve(
   process.env.CONVERSION_OUTPUT_DIR || fileEnv.CONVERSION_OUTPUT_DIR || "C:/Users/rajku/Documents/conversion_files",
 );
+const CONVERSION_INPUT_DIR = path.resolve(
+  process.env.CONVERSION_INPUT_DIR || fileEnv.CONVERSION_INPUT_DIR || "C:/Users/rajku/Documents/conversion_input",
+);
 let manualConversionJob = null;
 let manualConversionStarting = false;
-const MAX_MANUAL_FILE_BYTES = 50 * 1024 * 1024;
-const ALLOWED_MANUAL_EXTENSIONS = new Set([
+const SUPPORTED_INPUT_EXTENSIONS = new Set([
   ".jpg", ".jpeg", ".png", ".heic", ".heif", ".avif", ".webp", ".pdf", ".mp3", ".wav",
   ".mp4", ".m4a", ".flac", ".mov", ".mkv", ".docx",
 ]);
@@ -37,43 +36,25 @@ function jsonResponse(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-async function saveManualInput(request) {
-  let fileName;
-  try {
-    fileName = decodeURIComponent(String(request.headers["x-file-name"] || ""));
-  } catch {
-    request.resume();
-    throw new Error("Choose a valid local file.");
+async function collectConversionInputFiles(directory) {
+  const files = [];
+  const pending = [directory];
+  while (pending.length) {
+    const currentDirectory = pending.pop();
+    let entries;
+    try {
+      entries = await fs.readdir(currentDirectory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      const entryPath = path.join(currentDirectory, entry.name);
+      if (entry.isDirectory()) pending.push(entryPath);
+      else if (entry.isFile() && SUPPORTED_INPUT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) files.push(entryPath);
+    }
   }
-  const extension = path.extname(path.basename(fileName)).toLowerCase();
-  if (!ALLOWED_MANUAL_EXTENSIONS.has(extension)) {
-    request.resume();
-    throw new Error("Choose a supported image, PDF, audio, video, or DOCX file.");
-  }
-  const declaredLength = Number(request.headers["content-length"] || 0);
-  if (declaredLength > MAX_MANUAL_FILE_BYTES) {
-    request.resume();
-    throw new Error("The selected file must be 50 MB or smaller.");
-  }
-
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "regional-monitor-input-"));
-  const filePath = path.join(directory, `selected${extension}`);
-  let bytes = 0;
-  const limit = new Transform({
-    transform(chunk, encoding, callback) {
-      bytes += chunk.length;
-      if (bytes > MAX_MANUAL_FILE_BYTES) callback(new Error("The selected file must be 50 MB or smaller."));
-      else callback(null, chunk);
-    },
-  });
-  try {
-    await pipeline(request, limit, createWriteStream(filePath, { flags: "wx" }));
-    if (bytes === 0) throw new Error("The selected file is empty.");
-    return { directory, filePath };
-  } catch (error) {
-    await fs.rm(directory, { recursive: true, force: true });
-    throw error;
-  }
+  return files.sort((a, b) => a.localeCompare(b));
 }
 
 async function readSitemapUrls() {
@@ -295,12 +276,12 @@ function siteMonitorApi() {
 function manualConversionApi() {
   const handler = async (request, response, next) => {
     const pathname = new URL(request.url || "/", "http://vite.local").pathname;
-    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop", "/api/manual-conversion/files", "/api/manual-conversion/download"].includes(pathname)) {
+    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop", "/api/manual-conversion/files", "/api/manual-conversion/download", "/api/manual-conversion/input-files"].includes(pathname)) {
       next();
       return;
     }
 
-    if (pathname.endsWith("/files")) {
+    if (pathname === "/api/manual-conversion/files") {
       if (request.method !== "GET") {
         jsonResponse(response, 405, { error: "Use GET to list saved conversion files." });
         return;
@@ -319,6 +300,24 @@ function manualConversionApi() {
         jsonResponse(response, 200, { directory: CONVERSION_OUTPUT_DIR, files: files.slice(0, 200) });
       } catch (error) {
         jsonResponse(response, 500, { error: error.message || "Unable to list conversion downloads." });
+      }
+      return;
+    }
+
+    if (pathname.endsWith("/input-files")) {
+      if (request.method !== "GET") {
+        jsonResponse(response, 405, { error: "Use GET to list conversion inputs." });
+        return;
+      }
+      try {
+        const files = await collectConversionInputFiles(CONVERSION_INPUT_DIR);
+        jsonResponse(response, 200, {
+          directory: CONVERSION_INPUT_DIR,
+          count: files.length,
+          files: files.slice(0, 50).map((filePath) => path.relative(CONVERSION_INPUT_DIR, filePath)),
+        });
+      } catch (error) {
+        jsonResponse(response, 500, { error: error.message || "Unable to list conversion inputs." });
       }
       return;
     }
@@ -403,7 +402,7 @@ function manualConversionApi() {
         finishedAt: manualConversionJob.finishedAt,
         logs: manualConversionJob.logs,
         locked: Boolean(manualConversionJob.child && manualConversionJob.child.exitCode === null),
-      } : { state: "idle", attemptedRuns: 0, completedRuns: 0, plannedRuns: 45, logs: [], locked: false });
+      } : { state: "idle", attemptedRuns: 0, completedRuns: 0, plannedRuns: 15, logs: [], locked: false });
       return;
     }
 
@@ -412,18 +411,22 @@ function manualConversionApi() {
       return;
     }
     if (manualConversionStarting || (manualConversionJob?.child && manualConversionJob.child.exitCode === null)) {
-      request.resume();
       jsonResponse(response, 409, { error: "A five-minute conversion run is already active." });
       return;
     }
 
     manualConversionStarting = true;
-    let uploadedInput;
+    let inputFiles;
     try {
-      uploadedInput = await saveManualInput(request);
+      inputFiles = await collectConversionInputFiles(CONVERSION_INPUT_DIR);
     } catch (error) {
       manualConversionStarting = false;
-      jsonResponse(response, error.message.includes("50 MB") ? 413 : 400, { error: error.message });
+      jsonResponse(response, 500, { error: error.message || "Unable to inspect the conversion input folder." });
+      return;
+    }
+    if (!inputFiles.length) {
+      manualConversionStarting = false;
+      jsonResponse(response, 409, { error: `No supported files found in ${CONVERSION_INPUT_DIR}. Add input files and start again.` });
       return;
     }
 
@@ -432,13 +435,12 @@ function manualConversionApi() {
       state: "running",
       attemptedRuns: 0,
       completedRuns: 0,
-      plannedRuns: 45,
+      plannedRuns: 15,
       startedAt: new Date().toISOString(),
       finishedAt: null,
       logs: [],
       pendingOutput: "",
       child: null,
-      inputDirectory: uploadedInput.directory,
     };
     const addOutput = (chunk) => {
       const lines = `${job.pendingOutput}${chunk.toString()}`.split(/\r?\n/);
@@ -465,11 +467,10 @@ function manualConversionApi() {
         env: {
           ...process.env,
           BASE_URL: "https://opticonverter.com",
-          CONVERSION_SLUG: "png-to-jpg",
-          INPUT_FILE: uploadedInput.filePath,
+          CONVERSION_INPUT_DIR,
+          INPUT_FILE: "",
           BROWSER_CHANNEL: "chrome",
           MANUAL_DURATION_MS: "300000",
-          MANUAL_INTERVAL_MS: "10000",
         },
       });
       job.child.stdout.on("data", addOutput);
@@ -483,7 +484,6 @@ function manualConversionApi() {
         if (job.state === "stopping") job.state = "stopped";
         else if (job.state === "running") job.state = code === 0 ? "complete" : "failed";
         job.finishedAt = new Date().toISOString();
-        void fs.rm(job.inputDirectory, { recursive: true, force: true });
       });
       manualConversionJob = job;
       manualConversionStarting = false;
@@ -498,7 +498,6 @@ function manualConversionApi() {
       });
     } catch (error) {
       manualConversionStarting = false;
-      await fs.rm(uploadedInput.directory, { recursive: true, force: true });
       jsonResponse(response, 500, { error: error.message || "Unable to start Chrome automation." });
     }
   };
