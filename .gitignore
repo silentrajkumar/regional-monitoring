@@ -7,3 +7,5 @@ dist/
 .DS_Store
 coverage/
 logs/
+screenshots/
+region-report.json

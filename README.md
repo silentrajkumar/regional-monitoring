@@ -14,6 +14,17 @@ The sitemap and country monitors are served by the local Vite server middleware,
 
 The country monitor uses Globalping HTTP HEAD probes to check the OptiConverter homepage from 50 selected countries. It runs only on click and reports countries without an available probe. Globalping's unauthenticated API allows up to 50 probes per measurement and 250 free tests per hour; repeated runs are subject to its rate limits.
 
+## Browser locale checks
+
+Install the Chromium browser once with `npx playwright install chromium`, then run `npm run test:regions` with `BASE_URL` set to a staging site or local build. The script visits the site using six locale, timezone, and geolocation profiles, blocks common analytics/ad hosts, and saves `region-report.json` plus screenshots under `screenshots/`. The browser network still comes from the machine running the script; these profiles do not provide real country-level network probes. The OptiConverter production host is blocked by the script.
+
+PowerShell example:
+
+```powershell
+$env:BASE_URL = "http://localhost:5173"
+npm run test:regions
+```
+
 ## Configure probe agents
 
 Add up to eight HTTPS probe agent URLs in the dashboard. Each agent needs to support browser CORS requests from the dashboard origin and expose `POST /api/check`.
