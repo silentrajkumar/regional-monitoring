@@ -1,0 +1,154 @@
+import React, { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import "./style.css";
+
+const DEFAULT_AGENTS = [];
+const TIMEOUT_MS = 15000;
+
+function readStored(key, fallback) {
+  try {
+    const value = localStorage.getItem(key);
+    return value ? JSON.parse(value) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function validHttpUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.hostname === "localhost" || url.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
+function App() {
+  const [target, setTarget] = useState(() => readStored("waypoint-target", ""));
+  const [agents, setAgents] = useState(() => readStored("waypoint-agents", DEFAULT_AGENTS));
+  const [results, setResults] = useState([]);
+  const [running, setRunning] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [draft, setDraft] = useState({ region: "", endpoint: "" });
+
+  useEffect(() => localStorage.setItem("waypoint-target", JSON.stringify(target)), [target]);
+  useEffect(() => localStorage.setItem("waypoint-agents", JSON.stringify(agents)), [agents]);
+
+  const addAgent = (event) => {
+    event.preventDefault();
+    const region = draft.region.trim();
+    const endpoint = draft.endpoint.trim().replace(/\/$/, "");
+    if (!region || !validHttpUrl(endpoint)) {
+      setNotice("Enter a region name and an HTTPS probe agent URL.");
+      return;
+    }
+    if (agents.length >= 8) {
+      setNotice("You can configure up to 8 regions.");
+      return;
+    }
+    if (agents.some((agent) => agent.endpoint === endpoint)) {
+      setNotice("That probe agent is already configured.");
+      return;
+    }
+    setAgents((current) => [...current, { id: crypto.randomUUID(), region, endpoint }]);
+    setDraft({ region: "", endpoint: "" });
+    setNotice("");
+  };
+
+  const runChecks = async (event) => {
+    event.preventDefault();
+    if (!validHttpUrl(target)) {
+      setNotice("Enter a valid HTTPS URL for an application you own or are authorized to monitor.");
+      return;
+    }
+    if (!agents.length) {
+      setNotice("Add at least one regional probe agent before running checks.");
+      return;
+    }
+    setRunning(true);
+    setNotice("");
+    setResults(agents.map((agent) => ({ ...agent, state: "checking" })));
+    const checks = agents.map(async (agent) => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      const started = performance.now();
+      try {
+        const response = await fetch(`${agent.endpoint}/api/check`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUrl: target, timeoutMs: 10000 }),
+          signal: controller.signal,
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Agent returned HTTP ${response.status}`);
+        if (typeof data.statusCode !== "number" || typeof data.latencyMs !== "number") {
+          throw new Error("Agent response is missing statusCode or latencyMs.");
+        }
+        return { ...agent, state: data.statusCode >= 200 && data.statusCode < 400 ? "up" : "down", statusCode: data.statusCode, latencyMs: data.latencyMs, checkedAt: data.checkedAt || new Date().toISOString() };
+      } catch (error) {
+        return { ...agent, state: "error", latencyMs: Math.round(performance.now() - started), error: error.name === "AbortError" ? "Probe timed out" : error.message };
+      } finally {
+        clearTimeout(timeout);
+      }
+    });
+    const completed = await Promise.all(checks);
+    setResults(completed);
+    setRunning(false);
+  };
+
+  const lastRun = results.find((result) => result.checkedAt)?.checkedAt;
+  const onlineCount = results.filter((result) => result.state === "up").length;
+
+  return (
+    <main className="shell">
+      <header className="topbar">
+        <a className="brand" href="#top" aria-label="Waypoint home"><span className="brand-mark">↗</span><span>waypoint</span></a>
+        <span className="top-label"><i /> ON-DEMAND MONITORING</span>
+      </header>
+
+      <section className="intro" id="top">
+        <div className="eyebrow">REGIONAL AVAILABILITY</div>
+        <h1>Know how your app<br /><em>performs everywhere.</em></h1>
+        <p>Run a lightweight, on-demand check of your application from probe agents you control in different regions.</p>
+      </section>
+
+      <section className="panel run-panel" aria-labelledby="check-title">
+        <div className="panel-heading"><div><span className="step">01</span><h2 id="check-title">Choose a target</h2></div><span className="subtle">One request per configured region</span></div>
+        <form onSubmit={runChecks} className="target-form">
+          <label htmlFor="target-url">Application URL</label>
+          <div className="target-row"><div className="url-input"><span>↗</span><input id="target-url" type="url" placeholder="https://your-app.com/health" value={target} onChange={(event) => setTarget(event.target.value)} required /></div><button className="run-button" disabled={running}>{running ? <><span className="spinner" /> Checking</> : <>Run regional check <span>→</span></>}</button></div>
+          <div className="field-hint">Use a URL you own or have permission to monitor. Checks are initiated only when you click the button.</div>
+        </form>
+        {notice && <div className="notice" role="alert">{notice}</div>}
+      </section>
+
+      <section className="region-section">
+        <div className="section-head"><div><span className="step">02</span><h2>Probe regions</h2></div><span className="count-pill">{agents.length} / 8 configured</span></div>
+        {agents.length ? <div className="region-list">{agents.map((agent) => {
+          const result = results.find((entry) => entry.id === agent.id);
+          return <article className="region-card" key={agent.id}>
+            <div className="region-icon">◎</div><div className="region-info"><strong>{agent.region}</strong><span>{new URL(agent.endpoint).host}</span></div>
+            <div className="region-result">{result?.state === "checking" ? <><span className="status-dot checking" /> Checking</> : result?.state === "up" ? <><span className="status-dot up" /> Online</> : result?.state === "down" ? <><span className="status-dot down" /> HTTP {result.statusCode}</> : result?.state === "error" ? <><span className="status-dot down" /> Error</> : <><span className="status-dot idle" /> Ready</>}</div>
+            <div className="latency">{result?.latencyMs != null ? `${Math.round(result.latencyMs)} ms` : "—"}</div>
+            <button className="remove" onClick={() => { setAgents((current) => current.filter((item) => item.id !== agent.id)); setResults((current) => current.filter((item) => item.id !== agent.id)); }} aria-label={`Remove ${agent.region}`} title="Remove region">×</button>
+            {result?.error && <div className="result-error">{result.error}</div>}
+          </article>;
+        })}</div> : <div className="empty-state"><div className="empty-symbol">◎</div><strong>No probe regions yet</strong><span>Add an agent running in a region you want to check.</span></div>}
+      </section>
+
+      <section className="panel add-panel">
+        <div className="panel-heading"><div><span className="step">03</span><h2>Add a probe agent</h2></div><span className="subtle">Maximum 8 agents</span></div>
+        <form className="agent-form" onSubmit={addAgent}>
+          <label>Region name<input placeholder="e.g. Frankfurt, DE" value={draft.region} onChange={(event) => setDraft({ ...draft, region: event.target.value })} maxLength={48} required /></label>
+          <label>Agent base URL<input placeholder="https://probe.example.com" type="url" value={draft.endpoint} onChange={(event) => setDraft({ ...draft, endpoint: event.target.value })} required /></label>
+          <button className="add-button" type="submit" disabled={agents.length >= 8}>Add region <span>+</span></button>
+        </form>
+        <details className="api-details"><summary>Probe agent API contract</summary><p>Each agent must allow browser requests from this app and implement <code>POST /api/check</code>. Accept <code>{'{ targetUrl, timeoutMs }'}</code>, validate that the destination is an authorized public host, apply rate limits, and return JSON:</p><pre>{'{ "statusCode": 200, "latencyMs": 84, "checkedAt": "2026-01-15T12:00:00Z" }'}</pre><p>Never expose an unrestricted URL fetch endpoint. The probe agent should block private, loopback, and link-local addresses and re-check DNS resolution to prevent SSRF.</p></details>
+      </section>
+
+      <footer><div><span className="footer-mark">↗</span> Waypoint <span className="footer-separator">/</span> Regional monitor</div><div className="footer-meta">{lastRun ? `Last check ${new Date(lastRun).toLocaleString()}` : "Results are synthetic availability checks"}{results.length > 0 && <span className="footer-summary"> · {onlineCount}/{results.length} healthy</span>}</div></footer>
+    </main>
+  );
+}
+
+createRoot(document.getElementById("root")).render(<React.StrictMode><App /></React.StrictMode>);
