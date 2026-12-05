@@ -240,14 +240,14 @@ function App() {
             <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked)}>
               {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
             </button>
-            {manualJob?.locked && <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={manualJob.state === "stopping"}>
-              {manualJob.state === "stopping" ? "Stopping…" : "Stop"}
-            </button>}
+            <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={!manualJob?.locked || manualJob.state === "stopping"}>
+              {manualJob?.state === "stopping" ? "Cancelling…" : "Cancel run"}
+            </button>
           </div>
         </div>
         {manualNotice && <div className="notice" role="alert">{manualNotice}</div>}
         {manualJob && manualJob.state !== "idle" && <div className={`manual-run-status ${manualJob.state}`} role="status">
-          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Stopping and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Stopped" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
+          <span>{manualJob.state === "running" ? `Running · ${manualJob.attemptedRuns}/${manualJob.plannedRuns} runs · ${manualJob.completedRuns} succeeded` : manualJob.state === "stopping" ? "Cancelling and closing Chrome…" : manualJob.state === "complete" ? `Complete · ${manualJob.completedRuns}/${manualJob.plannedRuns} conversions succeeded` : manualJob.state === "stopped" ? "Cancelled" : manualJob.state === "failed" ? "Automation failed" : "Starting Chrome"}</span>
           {manualJob.logs?.slice(-3).map((line, index) => <code key={`${manualJob.id}-${index}`}>{line}</code>)}
         </div>}
       </section>
