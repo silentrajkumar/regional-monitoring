@@ -152,6 +152,10 @@ function makeBrowserTasks(files) {
 }
 
 async function main() {
+  await Promise.all([
+    fs.mkdir(configuredInputDir, { recursive: true }),
+    fs.mkdir(configuredOutputDir, { recursive: true }),
+  ]);
   const initialFiles = process.env.INPUT_FILE
     ? [path.resolve(process.env.INPUT_FILE)]
     : await collectInputFiles(configuredInputDir);

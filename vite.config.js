@@ -6,7 +6,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MONITOR_COUNTRIES } from "./src/countries.js";
-import { REGION_PROFILES } from "./region-profiles.js";
 
 const SITE_ORIGIN = "https://opticonverter.com";
 const SITEMAP_URL = `${SITE_ORIGIN}/sitemap.xml`;
@@ -15,18 +14,24 @@ const REQUEST_TIMEOUT_MS = 10000;
 const MAX_URLS = 500;
 const CONCURRENCY = 8;
 const GLOBALPING_API = "https://api.globalping.io/v1";
+const GLOBALPING_HOURLY_BUDGET = 200;
+const WEB_SEARCH_CONVERTERS = new Set([
+  "jpg-to-png", "png-to-jpg", "jpg-to-webp", "png-to-webp", "webp-to-jpg", "webp-to-png",
+  "heic-to-jpg", "heic-to-png", "avif-to-jpg", "pdf-to-word", "pdf-to-jpg", "pdf-to-png",
+  "pdf-to-excel", "docx-to-pdf", "jpg-to-pdf", "png-to-pdf", "compress-pdf", "mp3-to-wav",
+  "wav-to-mp3", "mp4-to-mp3", "mp4-to-webm",
+]);
+let globalpingTestTimestamps = [];
 const PROJECT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const fileEnv = loadEnv("development", PROJECT_ROOT, "");
-const CONVERSION_OUTPUT_DIR = path.resolve(
+let CONVERSION_OUTPUT_DIR = path.resolve(
   process.env.CONVERSION_OUTPUT_DIR || fileEnv.CONVERSION_OUTPUT_DIR || "C:/Users/rajku/Documents/conversion_files",
 );
-const CONVERSION_INPUT_DIR = path.resolve(
+let CONVERSION_INPUT_DIR = path.resolve(
   process.env.CONVERSION_INPUT_DIR || fileEnv.CONVERSION_INPUT_DIR || "C:/Users/rajku/Documents/conversion_input",
 );
 let manualConversionJob = null;
 let manualConversionStarting = false;
-let manualWebVisitJob = null;
-let manualWebVisitProfileCursor = 0;
 const SUPPORTED_INPUT_EXTENSIONS = new Set([
   ".jpg", ".jpeg", ".png", ".heic", ".heif", ".avif", ".webp", ".pdf", ".mp3", ".wav",
   ".mp4", ".m4a", ".flac", ".mov", ".mkv", ".docx",
@@ -37,6 +42,21 @@ function jsonResponse(response, status, value) {
   response.setHeader("Content-Type", "application/json; charset=utf-8");
   response.setHeader("Cache-Control", "no-store");
   response.end(JSON.stringify(value));
+}
+
+async function readJsonRequest(request, maxBytes = 10000) {
+  const chunks = [];
+  let bytesRead = 0;
+  for await (const chunk of request) {
+    bytesRead += chunk.length;
+    if (bytesRead > maxBytes) throw Object.assign(new Error("Request body is too large."), { statusCode: 413 });
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw Object.assign(new Error("Request body must be valid JSON."), { statusCode: 400 });
+  }
 }
 
 async function collectConversionInputFiles(directory) {
@@ -60,6 +80,25 @@ async function collectConversionInputFiles(directory) {
     }
   }
   return files.sort((a, b) => a.localeCompare(b));
+}
+
+async function persistConversionDirectories(inputDirectory, outputDirectory) {
+  const envPath = path.join(PROJECT_ROOT, ".env");
+  let contents = await fs.readFile(envPath, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+  const values = {
+    CONVERSION_INPUT_DIR: inputDirectory.replace(/\\/g, "/"),
+    CONVERSION_OUTPUT_DIR: outputDirectory.replace(/\\/g, "/"),
+  };
+  for (const [key, value] of Object.entries(values)) {
+    const line = `${key}=${JSON.stringify(value)}`;
+    const pattern = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=.*$`, "m");
+    if (pattern.test(contents)) contents = contents.replace(pattern, line);
+    else contents = `${contents}${contents && !contents.endsWith("\n") ? "\n" : ""}${line}\n`;
+  }
+  await fs.writeFile(envPath, contents, "utf8");
 }
 
 async function readSitemapUrls() {
@@ -175,7 +214,68 @@ async function globalpingRequest(url, options = {}) {
   }
 }
 
+function reserveGlobalpingTests(count) {
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  globalpingTestTimestamps = globalpingTestTimestamps.filter((timestamp) => timestamp > cutoff);
+  if (globalpingTestTimestamps.length + count > GLOBALPING_HOURLY_BUDGET) return false;
+  globalpingTestTimestamps.push(...Array.from({ length: count }, () => Date.now()));
+  return true;
+}
+
+async function runSingleCountryProbe(countryCode, converterPath) {
+  const country = MONITOR_COUNTRIES.find(({ code }) => code === countryCode);
+  if (!country) throw Object.assign(new Error("Unsupported country code."), { statusCode: 400 });
+  const converterSlug = converterPath.replace(/^\/+|\/+$/g, "");
+  if (!WEB_SEARCH_CONVERTERS.has(converterSlug)) {
+    throw Object.assign(new Error("Unsupported converter page."), { statusCode: 400 });
+  }
+  if (!reserveGlobalpingTests(1)) {
+    throw Object.assign(new Error("The local Globalping budget is used up for this hour; the browser loop will continue without country probes."), { statusCode: 429 });
+  }
+
+  const measurement = await globalpingRequest(`${GLOBALPING_API}/measurements`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      type: "http",
+      target: "opticonverter.com",
+      timeout: 15,
+      locations: [{ country: country.code, limit: 1 }],
+      measurementOptions: { protocol: "HTTPS", request: { method: "HEAD", path: `/${converterSlug}` } },
+    }),
+  });
+  if (!measurement.id) throw new Error("Globalping did not return a measurement ID.");
+
+  const deadline = Date.now() + 45000;
+  let result;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    result = await globalpingRequest(`${GLOBALPING_API}/measurements/${encodeURIComponent(measurement.id)}`);
+    if (result.status !== "in-progress") break;
+  }
+  if (!result || result.status === "in-progress") throw new Error("The Globalping country probe timed out.");
+  const probe = result.results?.[0];
+  const probeResult = probe?.result || {};
+  const statusCode = typeof probeResult.statusCode === "number" ? probeResult.statusCode : null;
+  return {
+    countryCode: country.code,
+    countryName: country.name,
+    path: `/${converterSlug}`,
+    probeCity: probe?.probe?.city || "",
+    statusCode,
+    latencyMs: typeof probeResult.timings?.total === "number" ? Math.round(probeResult.timings.total) : null,
+    ok: probeResult.status === "finished" && statusCode >= 200 && statusCode < 400,
+    unavailable: !probe,
+    error: probe ? (probeResult.status === "finished" ? "" : probeResult.rawOutput || probeResult.status || "Probe failed") : "No online probe available in this country",
+    checkedAt: result.updatedAt || new Date().toISOString(),
+    measurementId: measurement.id,
+  };
+}
+
 async function runCountryMonitor() {
+  if (!reserveGlobalpingTests(MONITOR_COUNTRIES.length)) {
+    throw Object.assign(new Error("The local Globalping budget is used up for this hour. Try again later."), { statusCode: 429 });
+  }
   const measurement = await globalpingRequest(`${GLOBALPING_API}/measurements`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -265,8 +365,23 @@ function siteMonitorApi() {
       try {
         jsonResponse(response, 200, await runCountryMonitor());
       } catch (error) {
-        const status = error.name === "AbortError" ? 504 : 502;
+        const status = error.statusCode || (error.name === "AbortError" ? 504 : 502);
         jsonResponse(response, status, { error: error.message || "Unable to run country checks." });
+      }
+    });
+    server.middlewares.use("/api/web-search-country-probe", async (request, response) => {
+      if (request.method !== "POST") {
+        jsonResponse(response, 405, { error: "Use POST to run a read-only country probe." });
+        return;
+      }
+      try {
+        const body = await readJsonRequest(request);
+        const countryCode = typeof body.countryCode === "string" ? body.countryCode.toUpperCase() : "";
+        const probe = await runSingleCountryProbe(countryCode, typeof body.path === "string" ? body.path : "");
+        jsonResponse(response, 200, probe);
+      } catch (error) {
+        const status = error.statusCode || (error.name === "AbortError" ? 504 : 502);
+        jsonResponse(response, status, { error: error.message || "Unable to run the Globalping country probe." });
       }
     });
   };
@@ -281,72 +396,43 @@ function siteMonitorApi() {
 function manualConversionApi() {
   const handler = async (request, response, next) => {
     const pathname = new URL(request.url || "/", "http://vite.local").pathname;
-    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop", "/api/manual-conversion/files", "/api/manual-conversion/download", "/api/manual-conversion/input-files", "/api/manual-conversion/web-start", "/api/manual-conversion/web-status"].includes(pathname)) {
+    if (!["/api/manual-conversion/start", "/api/manual-conversion/status", "/api/manual-conversion/stop", "/api/manual-conversion/files", "/api/manual-conversion/download", "/api/manual-conversion/input-files", "/api/manual-conversion/directories"].includes(pathname)) {
       next();
       return;
     }
 
-    if (pathname.endsWith("/web-status")) {
-      if (request.method !== "GET") {
-        jsonResponse(response, 405, { error: "Use GET to read the website visit status." });
-        return;
-      }
-      jsonResponse(response, 200, manualWebVisitJob ? {
-        id: manualWebVisitJob.id,
-        state: manualWebVisitJob.state,
-        region: manualWebVisitJob.region,
-        logs: manualWebVisitJob.logs,
-        locked: Boolean(manualWebVisitJob.child && manualWebVisitJob.child.exitCode === null),
-      } : { state: "idle", locked: false, logs: [] });
-      return;
-    }
-
-    if (pathname.endsWith("/web-start")) {
+    if (pathname.endsWith("/directories")) {
       if (request.method !== "POST") {
-        jsonResponse(response, 405, { error: "Use POST to open the website visit." });
+        jsonResponse(response, 405, { error: "Use POST to save conversion folders." });
         return;
       }
-      if (manualWebVisitJob?.child && manualWebVisitJob.child.exitCode === null) {
-        jsonResponse(response, 409, { error: "A Google-to-OptiConverter visit is already in progress." });
-        return;
-      }
-      const profileIndex = manualWebVisitProfileCursor++ % REGION_PROFILES.length;
-      const job = {
-        id: `${Date.now()}`,
-        state: "opening",
-        region: REGION_PROFILES[profileIndex].name,
-        logs: [],
-        child: null,
-      };
       try {
-        job.child = spawn(process.execPath, [path.join(PROJECT_ROOT, "manual-web-visit.js")], {
-          cwd: PROJECT_ROOT,
-          windowsHide: true,
-          stdio: ["ignore", "pipe", "pipe"],
-          env: { ...process.env, WEB_VISIT_PROFILE_INDEX: String(profileIndex), BROWSER_CHANNEL: "chrome" },
+        const body = await readJsonRequest(request);
+        if (typeof body.inputDirectory !== "string" || !body.inputDirectory.trim()
+          || typeof body.outputDirectory !== "string" || !body.outputDirectory.trim()) {
+          jsonResponse(response, 400, { error: "Enter both an input folder and an export folder." });
+          return;
+        }
+        const inputDirectory = path.resolve(body.inputDirectory.trim());
+        const outputDirectory = path.resolve(body.outputDirectory.trim());
+        await Promise.all([
+          fs.mkdir(inputDirectory, { recursive: true }),
+          fs.mkdir(outputDirectory, { recursive: true }),
+        ]);
+        await persistConversionDirectories(inputDirectory, outputDirectory);
+        CONVERSION_INPUT_DIR = inputDirectory;
+        CONVERSION_OUTPUT_DIR = outputDirectory;
+        process.env.CONVERSION_INPUT_DIR = inputDirectory;
+        process.env.CONVERSION_OUTPUT_DIR = outputDirectory;
+        const files = await collectConversionInputFiles(CONVERSION_INPUT_DIR);
+        jsonResponse(response, 200, {
+          inputDirectory: CONVERSION_INPUT_DIR,
+          outputDirectory: CONVERSION_OUTPUT_DIR,
+          inputCount: files.length,
+          inputFiles: files.slice(0, 50).map((filePath) => path.relative(CONVERSION_INPUT_DIR, filePath)),
         });
-        const appendOutput = (chunk) => {
-          const lines = chunk.toString().split(/\r?\n/).filter(Boolean);
-          job.logs.push(...lines);
-          job.logs = job.logs.slice(-5);
-          if (lines.some((line) => line.startsWith("Visited https://opticonverter.com/"))) job.state = "completed";
-        };
-        job.child.stdout.on("data", appendOutput);
-        job.child.stderr.on("data", appendOutput);
-        job.child.on("error", (error) => {
-          job.state = "failed";
-          job.logs.push(error.message);
-        });
-        job.child.on("close", (code) => {
-          if (job.state !== "failed") job.state = code === 0 ? "completed" : "failed";
-        });
-        manualWebVisitJob = job;
-        jsonResponse(response, 202, { id: job.id, state: job.state, region: job.region, locked: true });
       } catch (error) {
-        job.state = "failed";
-        job.logs.push(error.message);
-        manualWebVisitJob = job;
-        jsonResponse(response, 500, { error: error.message || "Unable to open Chrome for the website visit." });
+        jsonResponse(response, 400, { error: error.message || "Unable to save conversion folders." });
       }
       return;
     }
@@ -357,6 +443,7 @@ function manualConversionApi() {
         return;
       }
       try {
+        await fs.mkdir(CONVERSION_OUTPUT_DIR, { recursive: true });
         const entries = await fs.readdir(CONVERSION_OUTPUT_DIR, { withFileTypes: true }).catch((error) => {
           if (error.code === "ENOENT") return [];
           throw error;
@@ -380,6 +467,7 @@ function manualConversionApi() {
         return;
       }
       try {
+        await fs.mkdir(CONVERSION_INPUT_DIR, { recursive: true });
         const files = await collectConversionInputFiles(CONVERSION_INPUT_DIR);
         jsonResponse(response, 200, {
           directory: CONVERSION_INPUT_DIR,
@@ -488,6 +576,10 @@ function manualConversionApi() {
     manualConversionStarting = true;
     let inputFiles;
     try {
+      await Promise.all([
+        fs.mkdir(CONVERSION_INPUT_DIR, { recursive: true }),
+        fs.mkdir(CONVERSION_OUTPUT_DIR, { recursive: true }),
+      ]);
       inputFiles = await collectConversionInputFiles(CONVERSION_INPUT_DIR);
     } catch (error) {
       manualConversionStarting = false;
@@ -537,6 +629,7 @@ function manualConversionApi() {
           ...process.env,
           BASE_URL: "https://opticonverter.com",
           CONVERSION_INPUT_DIR,
+          CONVERSION_OUTPUT_DIR,
           INPUT_FILE: "",
           BROWSER_CHANNEL: "chrome",
         },

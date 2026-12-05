@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Regional Monitor Web Visit",
+  "version": "1.2.5",
+  "description": "Open an OptiConverter Google result in the current Chrome window and close its tab after five seconds.",
+  "permissions": ["tabs", "windows", "storage", "debugger"],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://www.google.com/*",
+    "https://opticonverter.com/*",
+    "https://www.opticonverter.com/*"
+  ],
+  "background": { "service_worker": "service-worker.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["app-bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.google.com/*"],
+      "js": ["google-results.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
