@@ -27,11 +27,11 @@ npm run test:regions
 
 ## Manual one-conversion browser run
 
-Run `npm run convert:manual` with `BASE_URL` set to the site you want to use. It opens a visible Chrome window and a fresh tab for each conversion: one at the start, then once every 10 seconds for five minutes. Tabs stay open during the run. Outputs and screenshots are saved under `download/automationfiles/`; Chrome closes at the end. Closing Chrome early stops the run.
+Run `npm run convert:manual` with `BASE_URL` set to the site you want to use. It opens a visible Chrome window and a fresh tab for each conversion: one at the start, then once every 10 seconds for five minutes. Each tab closes after its output is saved. Outputs and screenshots are saved under `download/automationfiles/`; Chrome closes at the end. Closing Chrome early stops the run.
 
 For `https://opticonverter.com`, the script rotates through PNG-to-JPG, JPG-to-PNG, WebP-to-PNG, WebP-to-JPG, PNG-to-WebP, and JPG-to-WebP every 10 seconds with generated local samples. Every 20 seconds it uses the selected local file for the next server-side converter that accepts that file type. Server-side conversions upload the selected file to OptiConverter. The script blocks analytics/ad hosts and permits the production conversion API only while submitting a scheduled server conversion. Other staging hosts can use `CONVERSION_SLUG` and `INPUT_FILE` to select a matching converter and fixture.
 
-The **Start 5-minute run** button in the on-demand monitoring panel launches the visible Chrome automation locally. Choose one local file first. Browser-side image conversions run every 10 seconds; every 20 seconds the selected file is uploaded to the next compatible server-side converter. All conversion downloads and screenshots go to `download/automationfiles/`. The selected file is temporarily staged outside the project folder and deleted when the run ends. **Cancel run** closes Chrome and ends remaining scheduled runs; outputs already saved remain available.
+The **Start 5-minute run** button in the on-demand monitoring panel launches the visible Chrome automation locally. If no file is selected, Start opens the system file picker; choose one file up to 50 MB. Browser-side image conversions run every 10 seconds with generated samples; every 20 seconds the selected file is uploaded to the next compatible server-side converter. Each conversion tab closes after its output is saved. All downloads and screenshots go to `download/automationfiles/`. The selected file is temporarily staged outside the project folder and deleted when the run ends. **Cancel run** closes Chrome and ends remaining scheduled runs; outputs already saved remain available.
 
 PowerShell example:
 

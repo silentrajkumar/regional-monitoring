@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MONITOR_COUNTRIES } from "./countries.js";
 import "./style.css";
@@ -43,6 +43,8 @@ function App() {
   const [manualJob, setManualJob] = useState(null);
   const [manualNotice, setManualNotice] = useState("");
   const [manualFile, setManualFile] = useState(null);
+  const manualFileInputRef = useRef(null);
+  const startAfterFilePickRef = useRef(false);
 
   useEffect(() => localStorage.setItem("waypoint-target", JSON.stringify(target)), [target]);
   useEffect(() => localStorage.setItem("waypoint-agents", JSON.stringify(agents)), [agents]);
@@ -161,10 +163,11 @@ function App() {
     }
   };
 
-  const startManualRun = async () => {
+  const startManualRun = async (selectedFile = manualFile) => {
     setManualNotice("");
-    if (!manualFile) {
-      setManualNotice("Choose a local file before starting the conversion run.");
+    if (!selectedFile) {
+      startAfterFilePickRef.current = true;
+      manualFileInputRef.current?.click();
       return;
     }
     try {
@@ -172,9 +175,9 @@ function App() {
         method: "POST",
         headers: {
           "Content-Type": "application/octet-stream",
-          "X-File-Name": encodeURIComponent(manualFile.name),
+          "X-File-Name": encodeURIComponent(selectedFile.name),
         },
-        body: manualFile,
+        body: selectedFile,
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `Automation returned HTTP ${response.status}`);
@@ -246,20 +249,28 @@ function App() {
         <div className="manual-run-control">
           <div>
             <strong>Five-minute conversion automation</strong>
-            <p>Choose one local file up to 50 MB to enable the run. Rotate through six browser-only image converters every 10 seconds. Every 20 seconds, upload your selected file to the next server-side converter that accepts its format. Downloads and screenshots are saved in <code>download/automationfiles</code>.</p>
+            <p>Click Start and choose one local file up to 50 MB if you have not already selected it. Browser-only image conversions use generated samples every 10 seconds; every 20 seconds, the selected file goes to the next matching server-side converter. Each tab closes after its conversion, and downloads go to <code>download/automationfiles</code>.</p>
           </div>
           <div className="manual-run-actions">
             <label className="manual-file-picker">
               <span>{manualFile ? manualFile.name : "Choose local file (max 50 MB)"}</span>
               <input
+                ref={manualFileInputRef}
                 type="file"
                 accept=".jpg,.jpeg,.png,.heic,.heif,.avif,.webp,.pdf,.mp3,.wav,.mp4,.m4a,.flac,.mov,.mkv,.docx"
-                onChange={(event) => setManualFile(event.target.files?.[0] || null)}
+                onChange={(event) => {
+                  const selectedFile = event.target.files?.[0] || null;
+                  setManualFile(selectedFile);
+                  if (selectedFile && startAfterFilePickRef.current) {
+                    startAfterFilePickRef.current = false;
+                    void startManualRun(selectedFile);
+                  }
+                }}
                 disabled={Boolean(manualJob?.locked)}
                 aria-label="Choose local file for server-side conversions"
               />
             </label>
-            <button className="add-button manual-start" type="button" onClick={startManualRun} disabled={Boolean(manualJob?.locked) || !manualFile}>
+            <button className="add-button manual-start" type="button" onClick={() => startManualRun()} disabled={Boolean(manualJob?.locked)}>
               {manualJob?.locked ? "Conversion run active" : "Start 5-minute run"}
             </button>
             <button className="manual-stop-button" type="button" onClick={stopManualRun} disabled={!manualJob?.locked || manualJob.state === "stopping"}>

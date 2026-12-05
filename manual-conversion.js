@@ -213,6 +213,8 @@ async function main() {
       }
       await fixturePage.close();
     }
+    // Keep the visible Chrome window alive while each completed conversion tab is closed.
+    await context.newPage();
     const startTime = Date.now();
     const endTime = startTime + DURATION_MS;
     const browserDisconnected = new Promise((resolve) => browser.once("disconnected", resolve));
@@ -250,6 +252,7 @@ async function main() {
         return { pageStatus, output: outputPath, screenshot: screenshotPath };
       } finally {
         allowConversionApi = false;
+        await page.close().catch(() => {});
       }
     };
 
