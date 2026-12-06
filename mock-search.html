@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f7fb" />
+    <meta name="description" content="Local mock search results for testing result selection in your own interface." />
+    <title>Local Search Preview · Waypoint</title>
+    <link rel="stylesheet" href="/mock-search.css" />
+  </head>
+  <body>
+    <main class="mock-shell" data-mock-search-fixture="true">
+      <header class="mock-header">
+        <a class="mock-brand" href="/">waypoint<span> / local search preview</span></a>
+        <span class="local-badge"><i></i> LOCAL DEMO</span>
+      </header>
+
+      <section class="mock-content" aria-labelledby="page-title">
+        <p class="mock-eyebrow">INTERACTION TEST FIXTURE</p>
+        <h1 id="page-title">Mock search results</h1>
+        <p class="mock-description">Use this local fixture to test result selection. It does not search Google or open external pages.</p>
+
+        <form id="mock-search-form" class="mock-searchbar">
+          <span aria-hidden="true">⌕</span>
+          <input id="mock-query" aria-label="Mock search query" value="online file converter" />
+          <button type="submit">Show fixture</button>
+        </form>
+        <p id="mock-query-status" class="query-status" aria-live="polite">Showing 3 local sample results</p>
+
+        <ol id="mock-results" class="mock-results">
+          <li>
+            <button class="result-card" type="button" data-result="1">
+              <span class="result-url">your-site.example <span>›</span> tools</span>
+              <strong>Convert files in your browser</strong>
+              <span class="result-description">A sample first result for exercising your local search interface.</span>
+            </button>
+          </li>
+          <li>
+            <button class="result-card" type="button" data-result="2">
+              <span class="result-url">your-site.example <span>›</span> guides</span>
+              <strong>How to choose the right file format</strong>
+              <span class="result-description">A sample second result. All content on this page is a local fixture.</span>
+            </button>
+          </li>
+          <li>
+            <button class="result-card" type="button" data-result="3">
+              <span class="result-url">your-site.example <span>›</span> image-tools</span>
+              <strong>Resize and convert images online</strong>
+              <span class="result-description">The third sample result. Selecting it records a local UI state only.</span>
+            </button>
+          </li>
+        </ol>
+
+        <div class="mock-actions">
+          <button id="select-third" class="select-third" type="button">Select result 3</button>
+          <button id="reset-selection" class="reset-selection" type="button">Reset</button>
+        </div>
+        <div id="selection-status" class="selection-status" role="status" aria-live="polite">No result selected.</div>
+        <p class="fixture-note">Fixture links are intentionally non-navigating and make no network requests.</p>
+      </section>
+    </main>
+  </body>
+</html>

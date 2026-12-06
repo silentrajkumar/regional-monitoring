@@ -68,3 +68,7 @@ Success response:
 The agent should return a non-2xx HTTP response with `{ "error": "..." }` on failure. Treat `targetUrl` as untrusted input: only allow authorized public hosts, restrict ports and protocols, block private, loopback, and link-local IPv4/IPv6 ranges, and validate DNS both before and after connection to prevent SSRF and DNS rebinding. Apply per-user authentication, rate limits, and audit logging. Keep probe credentials on the agent; do not place secrets in this frontend.
 
 The dashboard stores its target URL and agent list in local browser storage. Check results are held in memory and are not sent to analytics.
+
+## Local mock search fixture
+
+With the Vite dev server running and the unpacked Chrome extension loaded, open `/mock-search.html` to use a local search-results fixture. The extension supplies the result-selection behavior only on this fixture route. **Select result 3** and the result cards only update local page state; they do not contact a search engine or navigate to external sites.

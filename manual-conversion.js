@@ -209,9 +209,7 @@ async function main() {
       return [...files, ...await extractBrowserImagesFromArchives(files, temporaryImagesDir)];
     };
 
-    const performConversion = async ({ converter, sourcePath, kind, index }) => {
-      const profile = REGION_PROFILES[regionCursor % REGION_PROFILES.length];
-      regionCursor += 1;
+    const performConversion = async ({ converter, sourcePath, kind, index, profile }) => {
       const taskContext = await browser.newContext({
         ...devices["Desktop Chrome"],
         acceptDownloads: true,
@@ -275,14 +273,16 @@ async function main() {
         const task = browserTasks[browserTaskCursor % browserTasks.length];
         browserTaskCursor += 1;
         const { converter, sourcePath } = task;
+        const profile = REGION_PROFILES[regionCursor % REGION_PROFILES.length];
+        regionCursor += 1;
         try {
-          const result = await performConversion({ converter, sourcePath, kind: "browser", index: tick });
-          conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", region: profile.name, status: "completed", ...result });
+          const result = await performConversion({ converter, sourcePath, kind: "browser", index: tick, profile });
+          conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", status: "completed", ...result });
           eventNumber += 1;
           console.log(`Run ${eventNumber}: completed browser conversion ${converter.slug} using ${path.basename(sourcePath)} [${result.region}]`);
         } catch (error) {
           if (!stopRequested) {
-          conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", region: profile.name, status: "failed", error: error.message });
+            conversions.push({ run: eventNumber + 1, startedAt: runStartedAt, conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "browser", status: "failed", error: error.message });
             eventNumber += 1;
             console.error(`Run ${eventNumber}: failed browser conversion ${converter.slug} using ${path.basename(sourcePath)} - ${error.message}`);
           }
@@ -293,9 +293,11 @@ async function main() {
         const task = serverTasks[serverTaskCursor % serverTasks.length];
         serverTaskCursor += 1;
         const { converter, sourcePath } = task;
+        const profile = REGION_PROFILES[regionCursor % REGION_PROFILES.length];
+        regionCursor += 1;
         try {
-          const result = await performConversion({ converter, sourcePath, kind: "server", index: tick });
-          conversions.push({ run: eventNumber + 1, startedAt: new Date().toISOString(), conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "server", region: REGION_PROFILES[regionCursor % REGION_PROFILES.length].name, status: "completed", ...result });
+          const result = await performConversion({ converter, sourcePath, kind: "server", index: tick, profile });
+          conversions.push({ run: eventNumber + 1, startedAt: new Date().toISOString(), conversion: converter.slug, inputFile: path.basename(sourcePath), kind: "server", status: "completed", ...result });
           eventNumber += 1;
           console.log(`Run ${eventNumber}: completed server conversion ${converter.slug} using ${path.basename(sourcePath)} [${result.region}]`);
         } catch (error) {
